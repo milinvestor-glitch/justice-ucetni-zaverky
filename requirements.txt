@@ -1,0 +1,6 @@
+pillow
+rapidocr==3.10.1
+onnxruntime
+matplotlib
+openpyxl
+pytest

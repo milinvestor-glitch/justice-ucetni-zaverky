@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+.env
+.env.*
+# stažené listiny, modely OCR, seznam firem a výstupy
+data/
+zaverky_*/
+vlastnici/
+INTERNI_*.csv

@@ -1,0 +1,149 @@
+# justice-ucetni-zaverky
+
+Skill pro Claude a samostatný program v Pythonu. Z účetních závěrek českých firem ve Sbírce listin přečte výsledovku a rozvahu po řádcích. U každého čísla uvede soubor, stranu, způsob čtení a jistotu. Z výstupu za celý obor umí sestavit přehled: pokrytí, tržby, EBITDA marže, zadlužení a vlastníky.
+
+Čte XML Finanční správy, PDF s textem i skeny. Číslo, které nejde přečíst nebo ověřit, zůstane prázdné a výstup uvede důvod.
+
+## Listiny si dodáš sám
+
+Program nic nestahuje. Závěrky si najdeš ve Sbírce listin veřejného rejstříku (portál justice.cz, hledání podle IČO) a uložíš je na disk. Automatické stahování tu není, protože ho robots.txt rejstříku zakazuje.
+
+### Složka s listinami
+
+Každá firma má vlastní složku pojmenovanou IČO na 8 číslic (i s nulami na začátku), soubory leží přímo v ní:
+```
+<data>/sl/11111119/2023_1_vykazy.pdf
+<data>/sl/11111119/2023_1_data.xml
+<data>/sl/11111119/2024 účetní závěrka.pdf
+```
+- **Typ:** PDF, XML (závěrka z Finanční správy) nebo ZIP s nimi. Word, obrázky a jiné typy se nečtou.
+- **Název** začíná rokem závěrky (rok konce účetního období), dál může být cokoli. Bez roku na začátku stačí jediný rok kdekoli v názvu, který není součástí data; u XML se rok vezme z obsahu. Název jako `PRILOHA9-12-2025.PDF` nese datum podání, ne rok závěrky, a soubor se nepřečte.
+- **Víc souborů jedné listiny** spojí stejný začátek `<rok>_<číslo>_`, jako `2023_1_` v příkladu. Hodí se to, když má listina XML i PDF.
+- **Další rok:** přidej i závěrku za rok po posledním požadovaném. Její sloupec minulého období čísla ověří a případně opraví.
+
+`index.json` není potřeba. Když ho složka má, platí jen soubory v něm uvedené:
+```
+{"docs": [{"rok": 2023, "popis": "účetní závěrka [2023]", "datum": "30.6.2024", "soubory": ["vykazy.pdf", "data.xml"]}],
+ "vsechny_roky": [2021, 2023]}
+```
+Povinné je `rok` (číslo) a `soubory` (názvy v téže složce). `popis` a `datum` podání (`d.m.rrrr`) jsou nepovinné: popis pomáhá poznat jiný konec období a listinu bez výsledovky, podle data se pozná novější verze XML za týž rok. `vsechny_roky` jsou roky všech závěrek firmy ve Sbírce listin. Vyplň je, jen když seznam znáš celý, jinak pole vynech. Program podle něj rozlišuje, co ve Sbírce není a co jen chybí ve složce.
+
+Co se z ní přečte a co ne, ukáže `python actor_main.py --kontrola --data <data>`. Nečtené soubory jsou i ve výstupu v `chyby.csv`. Rok, ke kterému ve složce nic není, má v `uplnost.csv` stav „nestaženo – ve složce firmy není soubor za tento rok“. Program v takovém případě neví, jestli závěrka ve Sbírce je.
+
+## Instalace
+
+Python 3.13 (na jiné verzi netestováno), potom:
+
+```
+pip install -r requirements.txt
+python actor_main.py --kontrola
+```
+
+Druhý příkaz vypíše, co na počítači chybí. Nic z následující tabulky není součástí této složky.
+
+| Co | K čemu | Licence |
+|---|---|---|
+| [Poppler](https://poppler.freedesktop.org/) | text a obrázky z PDF, nutné vždy | GPL |
+| [Tesseract](https://github.com/tesseract-ocr/tesseract) | čtení skenů | Apache-2.0 |
+| modely `ces` a `osd` z [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) a [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) | čeština pro Tesseract | Apache-2.0 |
+| [RapidOCR](https://github.com/RapidAI/RapidOCR), modely z [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | třetí pokus u skenů, nepovinné; modely si stáhne při prvním použití | Apache-2.0 |
+| onnxruntime | běh modelů RapidOCR | MIT |
+| Pillow | práce s obrázky | MIT-CMU |
+| matplotlib | grafy v přehledu oboru | vlastní licence odvozená od PSF |
+| openpyxl | tabulky v přehledu oboru | MIT |
+| pytest | testy | MIT |
+| anthropic | jen placené čtení modelem, nepovinné, v `requirements.txt` není | viz balíček |
+
+Poppler program jen spouští jako samostatný příkaz. Hledá ho v `JU_POPPLER`, potom v `PATH` a na Windows mezi balíčky WinGet. `pdftotext`, který se instaluje s Gitem pro Windows, nestačí, protože kazí češtinu.
+
+Modely Tesseractu patří do `data/tessdata/` (`ces.traineddata` z tessdata_best a `osd.traineddata` z tessdata_fast) a `data/tessdata_fast/` (`ces.traineddata` a `osd.traineddata` z tessdata_fast). Jiné umístění nastaví `JU_TESSDATA`, `JU_TESSDATA_FAST` a `JU_TESSERACT`, složku s modely RapidOCR `JU_RAPID_MODELY`.
+
+Pro práci s celým oborem je potřeba seznam firem `res_data.csv` z [otevřených dat ČSÚ](https://opendata.csu.gov.cz/soubory/od/od_org03/res_data.csv) (asi 550 MB). Patří do `data/`, jinam přes `--res` nebo `JU_RES`.
+
+## Použití
+
+Jako skill: celou složku zkopíruj mezi skilly Claude Code (`~/.claude/skills/`) a napiš například „závěrky pro IČO 11111119 za 2020–2024“. Postup pro model je v `SKILL.md`.
+
+Z příkazové řádky (IČO v příkladech jsou vymyšlená):
+
+```
+python actor_main.py --ico 11111119 22222227 --od 2020 --do 2024 --data <data> --vystup <složka>
+python actor_main.py --nace 750 --od 2020 --do 2024 --seznam
+python justice_ucetni/velky_beh.py --nace 750 --od 2018 --do 2025 --vystup <složka>
+```
+
+Výstupem jsou `souhrn.csv` (hlavní ukazatele), `radky.csv` (všechny řádky se zdrojem) a `uplnost.csv` (co se přečetlo, co chybí a proč). Hodnoty jsou v tisících Kč, `ebitda_marze` je podíl (0.35 = 35 %) a EBITDA = provozní výsledek + odpisy (E.1). CSV mají oddělovač `;`, kódování UTF-8 s BOM a desetinnou tečku. Popis sloupců, variant a jistot je v `SKILL.md`, oddíl 4.
+
+## Přesnost
+
+Měřená verze parseru je `9439dcb` (27. 12. 2026). Kód v této složce je stejný, od měření se změnily jen texty dokumentace.
+
+### Jak se měřilo
+
+Náhodně bylo vylosováno 70 firem ze 666 881 firem všech oborů. Závěrku za roky 2018–2025 jich mělo ve Sbírce listin 52, 13 nemělo žádnou a 5 jen za jiné roky. U každé z těch 52 se hodnotil jeden náhodně vybraný rok. Pravidla vznikla před losem, verze parseru se zmrazila před stažením listin a čtení závěrek bylo uložené dřív, než parser na vzorku běžel. Po měření se parser neopravoval.
+
+**Srovnávací hodnoty z PDF četl jazykový model** z obrázků stránek, ne člověk. Model dělal i kontrolu výsledku. Hodnoty z XML četl samostatný skript. Druhé čtení jiným modelem proběhlo jen na čtyřech závěrkách, v 261 nenulových hodnotách nebyl rozdíl. Po porovnání se žádná srovnávací hodnota neopravovala.
+
+### Spolehlivost
+
+| | špatně | podíl | 95% interval |
+|---|---|---|---|
+| nenulové hodnoty | 2 z 1 389 | 0,14 % | 0,02–0,52 % |
+| **firmy s aspoň jednou chybou** | **2 z 50** | **4,0 %** | **0,5–13,7 %** |
+
+Hodnoty jedné firmy na sobě závisí, opatrnější je proto číslo po firmách. Interval pro hodnoty závislost nezohledňuje. Do počtu 50 firem patří ty, u kterých parser vydal aspoň jedno číslo.
+
+Obě chyby:
+
+- Na skenu přečetl parser u časového rozlišení aktiv 1 místo 0.
+- U ostatních finančních výnosů ponechal číslo z vlastní závěrky (140), i když firma částku v další závěrce přesunula do jiného řádku. Vlastní závěrka se přečetla správně, platí ale novější číslo.
+
+| Jistota ve výstupu | špatně ze všech vydaných hodnot včetně nul |
+|---|---|
+| `vysoka` | 0 z 1 350 (horní mez 0,27 %) |
+| `stredni` | 2 ze 768 (0,26 %) |
+| `nizka` | 0 z 59 (malý počet, nic nedokládá) |
+
+### Pokrytí
+
+Parser vydal 1 347 z 1 484 vyplněných nenulových hodnot (90,8 %). U PDF jsou mezery časté, hlavně u skenů.
+
+| Zdroj | vydáno | špatné hodnoty | firmy s chybou |
+|---|---|---|---|
+| XML | 515 z 515 (100 %) | 1 z 515 | 1 z 20 |
+| PDF s textem | 516 z 578 (89,3 %) | 0 z 544 | 0 z 18 |
+| sken | 316 z 391 (80,8 %) | 1 z 330 | 1 z 11 |
+
+Chybějících 137 hodnot je v 9 výkazech 7 firem. Pět výkazů se nepřečetlo vůbec, hlavně kvůli nejasným jednotkám nebo nesedícím součtům, a výstup u nich uvádí důvod. Žádný existující výkaz ve vzorku parser neoznačil jako nepodaný.
+
+**Na co výstup neupozorní:** když má firma výsledovku v účelovém členění a další závěrka ji uvádí v druhovém, parser vydá druhové řádky z další závěrky. Řádky účelového členění pak chybí bez důvodu (2 výsledovky, 26 hodnot).
+
+### Čas
+
+Všech 70 firem trvalo 2 hodiny a 11 minut na jednom počítači s 8 vlákny, 4 procesy souběžně a s prázdnou pamětí OCR, bez stahování. Skeny četl Tesseract s modelem fast, potom Tesseract s modelem best a nakonec RapidOCR ve variantě `m2000`, tedy výchozí režim `standard`. Pro jinou variantu výsledky neplatí.
+
+### Předchozí měření
+
+Starší verze `6725214` měla na jiných 120 náhodných firmách 15 špatných z 2 170 nenulových hodnot (0,69 %), chybu u 3 z 83 firem (3,6 %) a pokrytí 97,5 %. Vzorky jsou z různých firem, rozdíl mezi nimi proto není čistě vliv úprav parseru.
+
+## Omezení
+
+- Program se může splést. Hodnoty s jistotou `nizka` a řádky s poznámkou „ROZPOR“ před použitím ověř v uvedeném souboru a na uvedené straně.
+- Čte výkazy podnikatelů podle vyhlášky 500/2002 Sb. Banky a pojišťovny mají jinou výsledovku a ta se nečte.
+- Závěrky ve formátu XHTML/iXBRL a staré soubory Office (`.ole`) neumí otevřít. Které to jsou, vypíše v `uplnost.csv`, sloupec `neprectene_soubory`.
+- Řada malých firem výsledovku nezveřejňuje. Přehled oboru proto neplatí pro celý trh.
+- Skeny jsou pomalé, na běžném počítači desítky sekund na stranu.
+- Vlastníci v přehledu oboru se berou z veřejného API ARES. Ukládá se zástupný klíč osoby, rok narození a data zápisů, ne jména. Po dokončení přehledu tu složku smaž.
+- Není to účetní, daňové ani investiční poradenství.
+
+## Testy
+
+```
+python -m pytest
+```
+
+Testy běží na umělých datech a bez sítě. Čísla „katalog N“, „chyba N“, „nález N“ a „příklad“ v komentářích odkazují na interní seznam chyb a skutečné výkazy, které součástí složky nejsou.
+
+## Licence
+
+MIT, viz `LICENSE`.
