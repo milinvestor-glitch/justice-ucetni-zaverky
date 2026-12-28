@@ -129,7 +129,10 @@ Starší verze `6725214` měla na jiných 120 náhodných firmách 15 špatných
 ## Omezení
 
 - Program se může splést. Hodnoty s jistotou `nizka` a řádky s poznámkou „ROZPOR“ před použitím ověř v uvedeném souboru a na uvedené straně.
+- **Záměna firmy:** závěrku jiné firmy uloženou omylem do složky program nemusí poznat. XML Finanční správy IČO neobsahuje, takže cizí čísla vyjdou i s jistotou `vysoka` a bez varování. U PDF kontrola chybí, když IČO nejde na stránce přečíst (třeba číslice v rámečcích). Před spuštěním zkontroluj, že soubory patří firmě, podle které je složka pojmenovaná.
 - Čte výkazy podnikatelů podle vyhlášky 500/2002 Sb. Banky a pojišťovny mají jinou výsledovku a ta se nečte.
+- Výsledovku v účelovém členění čte jen z XML. Z PDF ji nepřečte a ve výstupu může být zavádějící důvod „nesedí identita“.
+- Závěrečný řádek běhu nemusí upozornit, že je některý výkaz neúplný. Rozhoduje `uplnost.csv` a prázdná pole v `souhrn.csv`.
 - Závěrky ve formátu XHTML/iXBRL a staré soubory Office (`.ole`) neumí otevřít. Které to jsou, vypíše v `uplnost.csv`, sloupec `neprectene_soubory`.
 - Řada malých firem výsledovku nezveřejňuje. Přehled oboru proto neplatí pro celý trh.
 - Skeny jsou pomalé, na běžném počítači desítky sekund na stranu.

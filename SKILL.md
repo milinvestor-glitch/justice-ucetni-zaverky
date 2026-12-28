@@ -33,7 +33,7 @@ python "<KOREN>/actor_main.py" --nace 750 --od 2020 --do 2024 --limit 20 --data 
 1. `--kontrola` spusť v nové session jako první: vypíše, co na počítači chybí. Bez Tesseractu a jeho modelů se `standard` odmítne spustit.
    S `--data "<dir>"` vypíše i to, kolik listin ve složce je a které soubory se nepřečtou a proč.
 2. U NACE nejdřív `--seznam` (počet firem a odhad času, nic nestahuje; prohledání seznamu firem trvá asi půl minuty).
-3. Běh spusť na pozadí. `standard` trvá průměrně asi 2 minuty na firmu a rok (skeny déle, XML a textová PDF sekundy).
+3. Běh spusť na pozadí. `standard` trvá průměrně asi 2 minuty na firmu a rok (XML sekundy, PDF déle, nejvíc skeny). Na vytíženém počítači to v testu bylo průměrně 7 minut a nejvýš 19.
 4. Přerušený nebo zastavený běh dodělá **stejný příkaz se stejnou `--vystup`**; hotové firmy přeskočí.
 
 ### Složka s listinami
@@ -160,6 +160,9 @@ Novější závěrka opravuje starší; původní číslo je v `radky.csv` jako 
 - Cokoli placeného (vision) a stahování seznamu RES.
 
 ## 7. Omezení
+- **Záměna firmy:** závěrku jiné firmy uloženou omylem do složky program nemusí poznat. XML Finanční správy IČO neobsahuje, takže cizí čísla vyjdou i s jistotou `vysoka` a bez varování. U PDF kontrola chybí, když IČO nejde na stránce přečíst (třeba číslice v rámečcích). Když soubory dodal uživatel, připomeň mu to.
+- Výsledovku v účelovém členění čte jen z XML. Z PDF ji nepřečte a ve výstupu může být zavádějící důvod „nesedí identita“.
+- Závěrečný řádek běhu nemusí upozornit, že je některý výkaz neúplný. Rozhoduje `uplnost.csv` a prázdná pole v `souhrn.csv`.
 - XHTML/iXBRL závěrky (velké emise, ESEF) se nečtou.
 - Rok bez vlastní závěrky může mít čísla ze srovnávacího sloupce další závěrky, vždy je to označené.
 - Banky a pojišťovny: výsledovka má jinou šablonu a nečte se („nepřečteno – šablona“), z rozvahy jen součty.
