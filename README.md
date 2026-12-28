@@ -6,7 +6,7 @@ Skill pro Claude a samostatný program v Pythonu. Z účetních závěrek česk�
 
 ## Listiny si dodáš sám
 
-Program nic nestahuje. Závěrky si najdeš ve Sbírce listin veřejného rejstříku (portál justice.cz, hledání podle IČO) a uložíš je na disk. Automatické stahování tu není, protože ho robots.txt rejstříku zakazuje.
+Program nic nestahuje. Závěrky si najdeš ve Sbírce listin veřejného rejstříku (portál justice.cz, hledání podle IČO) a uložíš je na disk. Listiny pro vývoj a měření se stáhly automaticky, u měření pomalu a s denním limitem. Veřejná verze stahovač neobsahuje, protože ho robots.txt rejstříku zakazuje.
 
 ### Složka s listinami
 

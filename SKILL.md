@@ -13,7 +13,10 @@ Vše dělá jeden příkaz: načtení listin, čtení, kontrola součtů, CSV. S
 `<KOREN>` = složka s `actor_main.py` a `justice_ucetni/`: složka tohoto souboru. Skript volej plnou cestou a bez `python -I` (s `-I` nenajde balíček).
 
 ## 1. Zadání
-Ptej se jen tehdy, když chybí IČO i obor. Jinak doplň výchozí hodnoty, napiš je jedním řádkem a spusť:
+Když chybí IČO i obor, nic nespouštěj a zeptej se: „Chceš konkrétní firmy (napiš IČO), nebo celé odvětví (napiš obor nebo kód NACE)?“
+IČO ani obor si nikdy nedomýšlej. Když uživatel napíše jen název firmy, požádej o její IČO.
+
+Když je IČO nebo obor známý, doplň výchozí hodnoty, napiš je jedním řádkem a spusť:
 - **roky:** posledních 5 ukončených; rok = rok KONCE účetního období (období 1. 4. 2020 – 31. 3. 2021 = rok 2021),
 - **režim:** `standard`,
 - **výstup:** nová podsložka `zaverky_<datum>_<IČO nebo NACE>` v pracovní složce uživatele.
