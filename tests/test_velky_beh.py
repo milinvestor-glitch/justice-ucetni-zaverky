@@ -20,7 +20,7 @@ def _ok(ico):
 @pytest.fixture
 def prostredi(monkeypatch, tmp_path):
     monkeypatch.setattr(velky_beh, '_EXEKUTOR', ThreadPoolExecutor)
-    monkeypatch.setattr(velky_beh, 'seznam_ico', lambda nace, res, od=0: [dict(ico=i, firma='F') for i in ICOS])
+    monkeypatch.setattr(velky_beh, 'seznam_ico', lambda nace, res, od=0, **k: [dict(ico=i, firma='F') for i in ICOS])
     monkeypatch.setattr(actor_main, 'ocr_zdroje', lambda *a, **k: [])
     a = argparse.Namespace(nace='750', od=2018, do=2025, vystup=str(tmp_path), zkouska=0, res='', procesy=1)
     return a, tmp_path

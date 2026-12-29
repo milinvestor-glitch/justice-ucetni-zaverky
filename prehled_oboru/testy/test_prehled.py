@@ -165,3 +165,19 @@ def test_rozpis_prurezu_da_cely_obor():
     [v.update(vzz('00000004', y, I=10)) for y in r]; [v.pop(k) for k in list(v) if k[0] == '00000005' and k[1] >= 2022 and k[2] == 'VZZ']
     x = V.prehled(f, v, u, None, par(), date(2026, 12, 24))[0]['pokryti']['prurez_rozpis']
     assert x == {'v průřezu tržeb a marže': 3, 'výsledovka není zveřejněna': 1, 'výsledovka je, ale nepřečetla se': 1, 'závěrka není zveřejněná': 1, 'tržby pod hranicí průřezu': 1, 'poslední čitelná výsledovka je starší': 1}
+
+
+def test_prodej_majetku_neni_v_medianu_marze():
+    d, _ = V.vysledovka(vzz('1', 2024, I=1000, III=9000, A=100, F=500, UB21=9000, UB25=500), '1', 2024); assert d['prodej_majetku'] and d['marze'] is None and d['ebitda'] == 9400
+    f, v, u = obor()
+    for r in range(2021, 2026): v.update(vzz('00000001', r, I=5000, III=90000, UB21=90000, A=100))
+    S, F, K = V.prehled(f, v, u, None, par(), date(2026, 12, 24))
+    assert S['marze']['prodej_majetku']['vyrazeno'] == 1 and S['marze']['vykazana']['n'] == 5 and S['trzby']['prurez']['n'] == 6 and abs(S['marze']['vykazana']['median'] - .2) < .001
+
+
+def test_financovani_a_vzorek():
+    f, v, u = obor()
+    for i in range(1, 7): v.update(roz(f'{i:08d}', 2025, 1000, 600, 400, ZAV=400, ZAV_DL=300, ZAV_KR=100, UD39=300, UD52=100))
+    p = par(vzorek_z=387); S, F, K = V.prehled(f, v, u, None, p, date(2026, 12, 24)); d = S['financovani']
+    assert d['s_rozpisem'] == 6 and d['zdroje']['zavazky_spriznene']['podil']['median'] == .75 and d['vk_a_skupina_aktiva']['median'] == .9 and d['zdroje']['bankovni_uvery']['firem']['pocet'] == 0
+    t = Z.zprava(S, p, Z.tabulky(S, p), {}, (0, 0)); assert 'Jde o vzorek:** 6 firem z 387' in t and 'V oboru je' not in t and 'Kdo firmy financuje' in t

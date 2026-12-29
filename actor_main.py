@@ -130,7 +130,7 @@ def zpracuj(vstup, pracovni, ocr=None, stahovac=None, log=print, po_firme=None, 
                           'nestaženo – ve složce firmy není soubor za zvolené roky', stav_roz=''))
         if pod:
             try:
-                r, u2, _ = pipeline.zpracuj_firmu(ico, pod, ocr, koren)
+                r, u2, _ = pipeline.zpracuj_firmu(ico, pod, ocr, koren, [(z.get('rok'), z.get('popis') or '', z.get('datum') or '') for z in (idx.get('docs') or []) + (idx.get('seznam') or [])])
                 u += u2
             except Exception as e:  # chyba jedné firmy nesmí shodit celý běh
                 ch.append(dict(ico=ico, chyba='nepřečteno – chyba zpracování: ' + str(e)[:160])); r = []
@@ -217,12 +217,12 @@ RES_URL = 'https://opendata.csu.gov.cz/soubory/od/od_org03/res_data.csv'
 SEKUND_ROK = dict(fast=1, standard=110, audited=110)  # průměr na firmu a rok: fast 40 firem; standard obor NACE 75 (552 firem, 8 let, 865 s/firma)
 
 
-def firmy_oboru(nace, res, od):
+def firmy_oboru(nace, res, od, **k):
     """velky_beh.seznam_ico nad předvybranými řádky: soubor RES má 545 MB a csv ho čte minuty, regex nad mmap sekundy.
-    Předvýběr je jen hrubý (řádek někde obsahuje kód, jeho pokračování nebo kratší předponu), rozhoduje seznam_ico."""
+    Předvýběr je jen hrubý (řádek někde obsahuje kód z téhož oddílu), rozhoduje seznam_ico."""
     import mmap
     from justice_ucetni import velky_beh
-    kody = '|'.join([nace + r'\d*'] + [nace[:i] for i in range(2, len(nace))])
+    kody = nace[:2] + r'\d{0,4}'  # celý oddíl: seznam_ico pozná, jestli kratší kód firmy obor určuje
     vz = re.compile(rf'[,;"](?:{kody})[ ]*[",;\r\n]'.encode())
     with open(res, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m, tempfile.TemporaryDirectory() as t:
         maly = os.path.join(t, 'res.csv'); poz = m.find(b'\n') + 1
@@ -230,9 +230,9 @@ def firmy_oboru(nace, res, od):
             g.write(m[:poz])
             while (x := vz.search(m, max(poz - 1, 0))):
                 if x.start() < poz and x.end() <= poz: break
-                z = m.rfind(b'\n', 0, x.start() + 1) + 1; k = m.find(b'\n', max(x.end() - 1, z)); k = len(m) if k < 0 else k + 1
-                g.write(m[z:k]); poz = k
-        return velky_beh.seznam_ico(nace, maly, od)
+                z = m.rfind(b'\n', 0, x.start() + 1) + 1; e = m.find(b'\n', max(x.end() - 1, z)); e = len(m) if e < 0 else e + 1
+                g.write(m[z:e]); poz = e
+        return velky_beh.seznam_ico(nace, maly, od, **k)
 
 
 def lokalne(argv):
@@ -242,13 +242,15 @@ def lokalne(argv):
     letos = time.localtime().tm_year
     ap = argparse.ArgumentParser(description='Účetní závěrky ze Sbírky listin: čtení, kontrola, CSV výstup')
     v = ap.add_mutually_exclusive_group()
-    v.add_argument('--ico', nargs='+', help='IČO firem'); v.add_argument('--nace', help='kód CZ-NACE bez tečky (750, 86230)')
+    v.add_argument('--ico', nargs='+', help='IČO firem'); v.add_argument('--nace', help='kód CZ-NACE 2025 bez tečky (750, 6812)')
     v.add_argument('--kontrola', action='store_true', help='jen vypíše, co na počítači chybí')
     ap.add_argument('--od', type=int, default=letos - 5); ap.add_argument('--do', type=int, default=letos - 1)
     ap.add_argument('--mode', default='standard', choices=['fast', 'standard', 'audited']); ap.add_argument('--vystup')
     ap.add_argument('--data', help='složka s listinami (<data>/sl/<IČO>); výchozí <vystup>/data; s --kontrola vypíše, co se z ní přečte')
     ap.add_argument('--ocr-cache', help='výchozí <vystup>/ocr')
     ap.add_argument('--limit', type=int, default=0, help='NACE: jen náhodný vzorek N firem (pevný seed)')
+    ap.add_argument('--nace-stare', action='store_true', help='NACE: kód je ze starého třídění (sloupec NACE místo NACE2025)')
+    ap.add_argument('--nace-neuplne', action='store_true', help='NACE: přidat i firmy, u kterých RES zná jen kratší kód (68), který obor neurčuje')
     ap.add_argument('--res', help='res_data.csv z ČSÚ (RES)'); ap.add_argument('--seznam', action='store_true', help='jen počet firem a odhad času')
     a = ap.parse_args(argv)
     if a.kontrola:
@@ -264,8 +266,12 @@ def lokalne(argv):
         nace = re.sub(r'\D', '', a.nace)
         if len(nace) < 2: ap.error('--nace: aspoň dvě číslice')
         if not os.path.exists(res): ap.error(f'chybí seznam firem RES: {res}. Stáhnout z {RES_URL} a předat přes --res')
-        firmy = firmy_oboru(nace, res, a.od)
-        if a.limit and a.limit < len(firmy): firmy = sorted(random.Random(velky_beh.SEED).sample(firmy, a.limit), key=lambda f: f['ico'])
+        info = {}; firmy = firmy_oboru(nace, res, a.od, stare=a.nace_stare, neuplne=a.nace_neuplne, info=info); celkem = len(firmy)
+        print(f"NACE {nace} podle {'starého třídění' if a.nace_stare else 'NACE 2025'}: {celkem} firem"
+              + (f", z toho {info['stara_klasifikace']} zaniklých bez nového kódu podle starého" if info['stara_klasifikace'] else '')
+              + (f"; dalších {info['neuplny_kod']} firem má v RES jen kratší kód, obor z něj nejde určit, vynechány (--nace-neuplne je přidá)" if info['neuplny_kod'] else ''))
+        if a.limit and a.limit < celkem:
+            firmy = [dict(f, vzorek_z=celkem) for f in sorted(random.Random(velky_beh.SEED).sample(firmy, a.limit), key=lambda f: f['ico'])]
         icos = [f['ico'] for f in firmy]
     else:
         icos, chybne = nacti_icos(dict(icos=a.ico))

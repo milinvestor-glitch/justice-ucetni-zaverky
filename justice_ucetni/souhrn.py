@@ -4,6 +4,7 @@ Odvozené: tržby = I + II (účelové členění: U_I); EBITDA = provozní VH +
 EBITDA marže = EBITDA / tržby; čistý dluh se nepočítá (úvěry nejsou ve zkrácené rozvaze)."""
 import re
 from collections import Counter, defaultdict
+from .financovani import CASTI, SKUPINY, rozpis
 
 PORADI = ['nizka', 'stredni', 'vysoka']
 UKAZATELE = [
@@ -13,7 +14,10 @@ UKAZATELE = [
     ('zavazky', ['ZAV'], 'ROZ', None), ('penezni_prostredky', ['PENIZE'], 'ROZ', None), ('stala_aktiva', ['B_STALA'], 'ROZ', None),
     ('obezna_aktiva', ['C_OBEZNA'], 'ROZ', None), ('zakladni_kapital', ['ZK'], 'ROZ', None),
 ]
-SLOUPCE = ['ico', 'rok'] + [f'{u}{s}' for u, *_ in UKAZATELE for s in ('', '_jistota')] + ['ebitda_marze', 'zdroj_vzz', 'zdroj_roz', 'poznamka', 'zdroj_odlisny']
+UKAZATELE += [('prodej_majetku', ['UB21'], 'VZZ', None), ('nakladove_uroky', ['UB43'], 'VZZ', None)]
+FINANCOVANI = ['bankovni_uvery', 'zavazky_spriznene', 'zavazky_spolecnici', 'prijate_zalohy']  # z podrobné rozvahy; prázdné = rozvaha rozpis nemá
+PRAH_PRODEJ = 0.10  # III.1 nad 10 % tržeb: EBITDA nese zisk z prodeje majetku, který v tržbách není
+SLOUPCE = ['ico', 'rok'] + [f'{u}{s}' for u in [x[0] for x in UKAZATELE] + FINANCOVANI for s in ('', '_jistota')] + ['ebitda_marze', 'zdroj_vzz', 'zdroj_roz', 'poznamka', 'zdroj_odlisny']
 DO_POZNAMKY = ('ROZPOR', 'NEVĚROHODNÉ', 'SKOK', 'VLASTNÍ VÝKAZ ROKU')  # začátky kontrol, které patří i do poznámky souhrnu
 
 
@@ -88,6 +92,15 @@ def souhrn(radky, uplnost):
             row['ebitda_marze'] = round(row['ebitda'] / row['trzby'], 4)
         else:
             row['ebitda_marze'] = ''
+        if row['prodej_majetku'] != '' and row['trzby'] != '' and row['prodej_majetku'] > PRAH_PRODEJ * max(row['trzby'], 0):
+            pozn.append(f"MARŽE ZKRESLENÁ: prodej dlouhodobého majetku (III.1) {row['prodej_majetku']} není v tržbách ({row['trzby']}), EBITDA ale zisk z něj obsahuje – marži nepoužívat"
+                        if row['ebitda_marze'] != '' else f"prodej dlouhodobého majetku (III.1) {row['prodej_majetku']} není v tržbách ({row['trzby']})")
+        fin, _ = rozpis(lambda k: int(rows[('ROZ', k)]['hodnota_tis']) if ('ROZ', k) in rows else None)
+        for n in FINANCOVANI:
+            row[n], row[n + '_jistota'] = '', ''
+            if fin[n] is None: continue
+            slozky = [rows[('ROZ', k)] for k in ('ZAV', *CASTI, *(f'UD{x}' for x in SKUPINY[n])) if ('ROZ', k) in rows]
+            row[n] = fin[n]; row[n + '_jistota'] = min((s['jistota'] for s in slozky), key=lambda j: PORADI.index(j) if j in PORADI else 0, default='')
         hlavni = {v: _hlavni_zdroj(rows, v) for v in ('VZZ', 'ROZ')}
         row['zdroj_vzz'] = hlavni['VZZ'] or u.get('stav_vzz', '')
         row['zdroj_roz'] = hlavni['ROZ'] or u.get('stav_roz', '')

@@ -16,19 +16,28 @@ FORMY = {'112', '121', '205', '111', '113', '141', '161', '117', '118', '931'}
 SEED = 20261223
 
 
-def seznam_ico(nace, res, od=0):
-    out = []
+def seznam_ico(nace, res, od=0, stare=False, neuplne=False, info=None):
+    """Firmy oboru podle NACE 2025 (sloupec NACE2025; starší soubor RES bez něj: NACE). stare: starý sloupec NACE (CZ-NACE Rev. 2).
+    Zaniklým firmám ČSÚ nový kód často nedoplnil → platí starý (nace_presnost „stara_klasifikace“).
+    Firma s kratším kódem („75“) se bere, když pod ním v RES jiný obor není. Jinak (68 pod 68.12) obor neznáme: jen s neuplne, počet v info."""
+    out, kody, kratke = [], set(), []; info = {} if info is None else info
     with open(res, encoding='utf-8', newline='') as f:
         for d in csv.DictReader(f):
             if not d['ICO'] or d['FORMA'] not in FORMY: continue
             # zaniklé firmy bereme, pokud zanikly až v období běhu (jinak survivorship bias; kontroly-ocr 2026-12-23)
             zan = re.search(r'(19|20)\d\d', d['DDATZAN'] or '')
             if zan and int(zan.group()) < od: continue
-            k = (d['NACE'] or '').strip()
+            stary = (d['NACE'] or '').strip(); k = stary if stare else (d.get('NACE2025') or '').strip()
+            nahradni = not stare and not k; k = k or stary
+            if k: kody.add(k)
             # RES má u části firem jen 2místný oddíl („75“): bereme i kratší kód, který je prefixem zadaného (139 vet. firem)
             if k and (k.startswith(nace) or (len(k) >= 2 and nace.startswith(k))):
-                out.append(dict(ico=d['ICO'].zfill(8), firma=d['FIRMA'], nace=k, forma=d['FORMA'], katpo=d['KATPO'],
-                                nace_presnost='presna' if k.startswith(nace) else 'jen_oddil', zanik=d['DDATZAN'] or ''))
+                (out if k.startswith(nace) else kratke).append(dict(ico=d['ICO'].zfill(8), firma=d['FIRMA'], nace=k, forma=d['FORMA'], katpo=d['KATPO'],
+                                nace_presnost='jen_oddil' if not k.startswith(nace) else 'stara_klasifikace' if nahradni and 'NACE2025' in d else 'presna', zanik=d['DDATZAN'] or ''))
+    jednoznacny = lambda k: not any(c.startswith(k) and not c.startswith(nace) and not nace.startswith(c) for c in kody)
+    ber = [r for r in kratke if neuplne or jednoznacny(r['nace'])]
+    info.update(neuplny_kod=len(kratke) - len(ber), stara_klasifikace=sum(r['nace_presnost'] == 'stara_klasifikace' for r in out))
+    out += ber
     return sorted(out, key=lambda r: r['ico'])
 
 
@@ -40,8 +49,9 @@ def beh(a):
     import actor_main
     from justice_ucetni.listiny import CHYBI
     os.makedirs(a.vystup, exist_ok=True)
-    firmy = seznam_ico(a.nace, a.res, a.od)
-    json.dump(dict(nace=a.nace, od=a.od, do=a.do, pocet_firem_res=len(firmy), commit=os.environ.get('JU_COMMIT', ''),
+    info = {}; firmy = seznam_ico(a.nace, a.res, a.od, stare=getattr(a, 'nace_stare', False), info=info)
+    if info.get('neuplny_kod'): print(f"{info['neuplny_kod']} firem má v RES jen kratší kód, obor z něj nejde určit, vynechány")
+    json.dump(dict(nace=a.nace, od=a.od, do=a.do, pocet_firem_res=len(firmy), **info, commit=os.environ.get('JU_COMMIT', ''),
                    start=time.strftime('%Y-%m-%d %H:%M:%S')), open(os.path.join(a.vystup, 'zadani.json'), 'w', encoding='utf-8'),
               ensure_ascii=False, indent=1)
     if a.zkouska:
@@ -151,6 +161,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--nace', default='750'); p.add_argument('--od', type=int, default=2018); p.add_argument('--do', type=int, default=2025)
     p.add_argument('--vystup'); p.add_argument('--zkouska', type=int, default=0); p.add_argument('--res', default=RES)
+    p.add_argument('--nace-stare', action='store_true', help='kód je ze starého třídění (sloupec NACE místo NACE2025)')
     p.add_argument('--report'); p.add_argument('--procesy', type=int, default=4)
     a = p.parse_args()
     if a.report: report(a.report)

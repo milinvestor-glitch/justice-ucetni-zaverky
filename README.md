@@ -26,7 +26,7 @@ Každá firma má vlastní složku pojmenovanou IČO na 8 číslic (i s nulami n
 {"docs": [{"rok": 2023, "popis": "účetní závěrka [2023]", "datum": "30.6.2024", "soubory": ["vykazy.pdf", "data.xml"]}],
  "vsechny_roky": [2021, 2023]}
 ```
-Povinné je `rok` (číslo) a `soubory` (názvy v téže složce). `popis` a `datum` podání (`d.m.rrrr`) jsou nepovinné: popis pomáhá poznat jiný konec období a listinu bez výsledovky, podle data se pozná novější verze XML za týž rok. `vsechny_roky` jsou roky všech závěrek firmy ve Sbírce listin. Vyplň je, jen když seznam znáš celý, jinak pole vynech. Program podle něj rozlišuje, co ve Sbírce není a co jen chybí ve složce.
+Povinné je `rok` (číslo) a `soubory` (názvy v téže složce). `popis` a `datum` podání (`d.m.rrrr`) jsou nepovinné: popis a datum pomáhají poznat jiný konec období a listinu bez výsledovky, podle data se pozná novější verze XML za týž rok. `vsechny_roky` jsou roky všech závěrek firmy ve Sbírce listin. Vyplň je, jen když seznam znáš celý, jinak pole vynech. Program podle něj rozlišuje, co ve Sbírce není a co jen chybí ve složce.
 
 Co se z ní přečte a co ne, ukáže `python actor_main.py --kontrola --data <data>`. Nečtené soubory jsou i ve výstupu v `chyby.csv`. Rok, ke kterému ve složce nic není, má v `uplnost.csv` stav „nestaženo – ve složce firmy není soubor za tento rok“. Program v takovém případě neví, jestli závěrka ve Sbírce je.
 
@@ -72,15 +72,28 @@ python actor_main.py --nace 750 --od 2020 --do 2024 --seznam
 python justice_ucetni/velky_beh.py --nace 750 --od 2018 --do 2025 --vystup <složka>
 ```
 
+Kód oboru se zadává podle CZ-NACE 2025, starší třídění zapne `--nace-stare`.
+
 Výstupem jsou `souhrn.csv` (hlavní ukazatele), `radky.csv` (všechny řádky se zdrojem) a `uplnost.csv` (co se přečetlo, co chybí a proč). Hodnoty jsou v tisících Kč, `ebitda_marze` je podíl (0.35 = 35 %) a EBITDA = provozní výsledek + odpisy (E.1). CSV mají oddělovač `;`, kódování UTF-8 s BOM a desetinnou tečku. Popis sloupců, variant a jistot je v `SKILL.md`, oddíl 4.
 
 ## Přesnost
 
-Měřená verze parseru je `9439dcb` (27. 12. 2026). Kód v této složce je stejný, od měření se změnily jen texty dokumentace.
+Tabulky níže platí pro verzi parseru `9439dcb` (27. 12. 2026). Kód v této složce je novější, 29. 12. 2026 se opravovaly chyby nalezené na jiných firmách (viz „Změny od měření“).
+
+Nová verze na stejných listinách: všechna čísla, která vydaly obě verze, jsou shodná. Vyhodnocení tím zůstává stejné, včetně obou chyb. Nová verze navíc správně nevydá rozvahu 2021 u jedné firmy, jejíž první účetní období trvalo od listopadu 2021 do konce roku 2022. Je to kontrola, že oprava nic nepokazila, ne nové nezávislé měření: vzorek už byl známý a skeny se nečetly znovu.
+
+### Změny od měření
+
+- Firmy oboru se vybírají podle CZ-NACE 2025. Dřív program hledal kód ve sloupci se starým tříděním a u změněných kódů (třeba 68.12) vybral jiné firmy.
+- Když účetní období v PDF netrvalo rok, minulý sloupec se nevydává za předchozí rok.
+- U firem s hospodářským rokem bere program konec období i z popisu a data listin v `index.json`, když se na něm shodují aspoň dva roky. Rok závěrky pak nezávisí na tom, které roky si vybereš.
+- Když rozvaha a výsledovka téhož roku uvádějí jiný výsledek hospodaření, dostanou obě čísla nízkou jistotu a poznámku „ROZPOR VH“.
+- `souhrn.csv` má nové sloupce: prodej majetku, nákladové úroky, úvěry, závazky ke skupině a společníkům, přijaté zálohy. Zkreslenou EBITDA marži označí poznámka.
+- Soubor zařazený k jinému roku je v `uplnost.csv` vidět i u roku, pod kterým byl podaný.
 
 ### Jak se měřilo
 
-Náhodně bylo vylosováno 70 firem ze 666 881 firem všech oborů. Závěrku za roky 2018–2025 jich mělo ve Sbírce listin 52, 13 nemělo žádnou a 5 jen za jiné roky. U každé z těch 52 se hodnotil jeden náhodně vybraný rok. Pravidla vznikla před losem, verze parseru se zmrazila před stažením listin a čtení závěrek bylo uložené dřív, než parser na vzorku běžel. Po měření se parser neopravoval.
+Náhodně bylo vylosováno 70 firem ze 666 881 firem všech oborů. Závěrku za roky 2018–2025 jich mělo ve Sbírce listin 52, 13 nemělo žádnou a 5 jen za jiné roky. U každé z těch 52 se hodnotil jeden náhodně vybraný rok. Pravidla vznikla před losem, verze parseru se zmrazila před stažením listin a čtení závěrek bylo uložené dřív, než parser na vzorku běžel. Podle chyb nalezených na tomto vzorku se parser neopravoval.
 
 **Srovnávací hodnoty z PDF četl jazykový model** z obrázků stránek, ne člověk. Model dělal i kontrolu výsledku. Hodnoty z XML četl samostatný skript. Druhé čtení jiným modelem proběhlo jen na čtyřech závěrkách, v 261 nenulových hodnotách nebyl rozdíl. Po porovnání se žádná srovnávací hodnota neopravovala.
 

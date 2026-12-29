@@ -254,7 +254,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
     r = r or dokument.cti(cesta, ocr, **_ico_kw(ico))
     tr = r['trideni']
     info = dict(soubor=popisek or _rel(cesta, koren), trideni=tr, vzz=r['vzz'], rozv=r['rozv'], rok=pod['rok'],
-                popis=pod.get('popis', ''), duvody={})
+                popis=pod.get('popis', ''), duvody={}, rok_podani=pod['rok'])
     out = []
     if tr.get('stav_souboru') != 'ok': return out, info
     rok = pod['rok']; pozn_rok = []
@@ -264,16 +264,22 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
     kp = None if usek else obdobi.z_popisu(pod.get('popis'))
     rozpor_obd = ''
     if konec and kp and konec != kp: rozpor_obd = f'ROZPOR OBDOBÍ: výkaz končí {konec:%d.%m.%Y}, popis podání {kp:%d.%m.%Y}'
-    konec = konec or kp
+    # katalog 194 (příklad): podání [2021], hlavička rozvahy k 31. 12. 2020, jiná strana výkazu 31. 12. 2021 (překlep) → rok není jistý
+    if konec and not kp and konec.year == rok - 1 and rok in roky:
+        rozpor_obd = f'ROZPOR OBDOBÍ: hlavička výkazu {konec:%d.%m.%Y}, podání a jiná strana výkazu uvádějí rok {rok}'
+    kr = None if konec or kp or usek or s_xml else pod.get('konec_rejstrik')  # katalog 198
+    konec = konec or kp or kr
     if konec and ((roky and konec.year not in roky) or not -2 <= konec.year - rok <= 1):  # jiná data na stranách / nevěrohodný rok
         rozpor_obd = rozpor_obd or f'ROZPOR OBDOBÍ: konec období {konec:%d.%m.%Y} neodpovídá datům na stranách výkazu / roku podání'
         od = konec = None
     info['obdobi'] = (od, konec)
     dny = set() if usek else {_den(x) for s in tr.get('strany') or [] if s['strana'] in {*(tr.get('strany_vzz') or []), *(tr.get('strany_rozv') or [])} for x in s.get('data') or []} - {None}
     info['ke_dni'] = konec or (min(dny) if len(dny) == 1 else None)  # katalog 189: i den uvnitř měsíce (likvidace k 11. 11. 2022)
+    zac = tr.get('zacatek_obdobi') if konec and not s_xml and not usek else None  # XML téhož podání období určuje samo
     info['konec_overen'] = bool(usek or s_xml or konec or (roky and not tr.get('roky_z_ocr')))
     if konec and not s_xml and konec.year != rok:
-        pozn_rok.append(f'účetní období končí {konec:%d.%m.%Y} → rok {konec.year} (podání vedené jako {rok})')
+        pozn_rok.append(f'účetní období končí {konec:%d.%m.%Y} → rok {konec.year} (podání vedené jako {rok})'
+                        + ('; konec podle data listiny v rejstříku, shodně s ostatními závěrkami firmy' if kr else ''))
         rok = info['rok'] = konec.year
     # rok výkazu: podání vedené jako rok t, rozvahové dny jen t−1 / t−2 (běžné + minulé období)
     # → výkaz za max(roky); jediné datum → ten rok; jiné kombinace (např. 2019 + 2024 u podání 2023) → nevydat (rok nejasný)
@@ -311,6 +317,9 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
         for druh, per, r_ in (('PDF-bezne', res.get('cur'), rok), ('PDF-minule', res.get('pri'), rok - 1)):
             if not per: continue
             if druh == 'PDF-minule' and all(v == 0 for v in per.values() if isinstance(v, (int, float))): continue  # katalog 110
+            if druh == 'PDF-minule' and zac and not _minule_platne(zac - _dt.timedelta(days=1), zac, konec, r_):  # katalog 193, stejně jako u XML (109)
+                info.setdefault('minule_mimo', []).append((dict(rok=r_, vykaz=vyk, entita=entita, soubor=info['soubor']), zac - _dt.timedelta(days=1)))
+                continue
             hod, nejisty_radek = {}, {}
             for k in klice:
                 if k in per and (vyk == 'ROZ' or k in nalezene):
@@ -1313,8 +1322,30 @@ def _rozbal(f, koren, tmp):
         return [(None, rel, f'poškozený ZIP ({str(e)[:60]})')]
 
 
-def zpracuj_firmu(ico, podani, ocr=None, koren=''):
-    """podani: [dict(rok:int, soubory:[abs cesty], popis:str)]. Vrací (radky, uplnost, doklady)."""
+def _rozpor_vh(vybrane):
+    """Katalog 197 (příklady): konečná rozvaha a výsledovka roku bývají z různých závěrek a VH za období se pak liší.
+    Každý výkaz sám o sobě vychází, rozdíl pozná jen porovnání až po výběru → nízká jistota obou čísel a zdroje v poznámce."""
+    for (rok, vyk, ent), c in vybrane.items():
+        o = vybrane.get((rok, 'VZZ', ent)) if vyk == 'ROZ' else None
+        if not o: continue
+        R, V = _radky_vykazu(c), _radky_vykazu(o); r = next((x for x in ('VZZ.55', 'VZZU.33') if x in V), None)
+        if not r or 'P.22' not in R or abs(R['P.22'][1] - V[r][1]) <= TOLERANCE: continue
+        z = lambda d, k: (d.get('z_t1') or {}).get(k, d)
+        zdr = lambda d: d['soubor'] + (' (minulé období)' if d['druh'].endswith('minule') else '')
+        a, b = z(c, R['P.22'][0]), z(o, V[r][0])
+        t = f'ROZPOR VH: rozvaha P.22 = {R["P.22"][1]} z {zdr(a)}, výsledovka {r} = {V[r][1]} z {zdr(b)}'
+        for d, k in ((c, R['P.22'][0]), (o, V[r][0])):
+            d['kontroly'].append(t)
+            if k in d['hodnoty']: d['jistota'][k] = 'nizka'
+            else: v_, r_, _, p_ = d['podrobne'][k]; d['podrobne'][k] = (v_, r_, 'nizka', p_)
+
+
+def zpracuj_firmu(ico, podani, ocr=None, koren='', vsechna=()):
+    """podani: [dict(rok:int, soubory:[abs cesty], popis:str)]; vsechna: [(rok, popis, datum)] všech známých listin firmy, i mimo
+    zvolené roky – hospodářský rok se podle nich pozná stejně při každém výběru let (katalog 198). Vrací (radky, uplnost, doklady)."""
+    vsechna = list(vsechna) + [(p['rok'], p.get('popis', ''), p.get('datum', '')) for p in podani]
+    vzor = obdobi.vzor_rejstriku(vsechna)
+    podani = [dict(p, konec_rejstrik=obdobi.z_rejstriku(p['rok'], p.get('popis'), p.get('datum'), vzor)) for p in podani]
     K, docs, xml_bez_vzz, obd_firmy = [], [], set(), []
     with tempfile.TemporaryDirectory(prefix='ju_zip_') as tmp:
         for pod in sorted(podani, key=lambda p: (p['rok'], sorted(p['soubory']))):
@@ -1368,12 +1399,13 @@ def zpracuj_firmu(ico, podani, ocr=None, koren=''):
                         K += k; docs.append(info)
     # katalog 128, pojistka: firma prokazatelně nemá kalendářní účetní rok a PDF konec období neuvádí → rok z něj není jistý
     # (listina „[2020]“ může být období do 3/2020 i do 3/2021) → nevydává se
-    if obdobi.nekalendarni(obd_firmy + [d['obdobi'] for d in docs if d.get('obdobi')], [p.get('popis') for p in podani]):
+    if obdobi.nekalendarni(obd_firmy + [d['obdobi'] for d in docs if d.get('obdobi')], [p for _, p, _ in vsechna]):
         for d in docs:
             if d.get('konec_overen') is False and (d.get('vzz') or d.get('rozv')):
                 d['duvod'] = 'nepřečteno – nelze určit účetní období (firma má hospodářský rok, dokument konec období neuvádí)'
                 K = [c for c in K if c['soubor'] != d['soubor']]
     za_mezi = _za_mezilehlou(K, docs); K = [c for c in K if not any(c is x for x, _ in za_mezi)]
+    za_mezi += [x for d in docs for x in d.get('minule_mimo') or ()]
     _posun_sloupce(K)
     _vh_z_rozvahy(K)
     K0 = K; K = _rozhodni_halere(K, docs); minule0 = list(K0)
@@ -1578,6 +1610,7 @@ def zpracuj_firmu(ico, podani, ocr=None, koren=''):
         if c['vykaz'] == 'ROZ' and zap:
             c['kontroly'].append('NEVĚROHODNÉ: záporné ' + ', '.join(f'{k} = {v}' for k, v in zap))
             c['jistota'] = {k: ('stredni' if j == 'vysoka' else j) for k, j in c['jistota'].items()}
+    _rozpor_vh(vybrane)
     for c in vybrane.values():  # katalog 179: tisíce doložené jen osobními náklady nemají vysokou jistotu ani po shodě s t+1
         if any(t.startswith(TISICE_MZDY) for t in c['kontroly']): c['jistota'] = {k: ('stredni' if j == 'vysoka' else j) for k, j in c['jistota'].items()}
     for c in list(vybrane.values()) + list(puvodni.values()):  # katalog 141: mezera ve výkazu přečteném jako celek je vidět i u čísel
@@ -1793,6 +1826,13 @@ def _proc_chybi_vh(c):
     return c.get('vh_duvod') or 'řádky 48–55 neprošly součty'
 
 
+def _stav_jinam(rok, ds):
+    """Podání vedené pod rokem `rok`, které se podle data ve výkazu zařadilo k jinému roku."""
+    d = ds[0]; kon = (d.get('obdobi') or (None, None))[1]
+    if kon and d['rok'] > rok: return f"bez dokumentu za tento rok (podání [{rok}] {d['soubor']} je závěrka k {kon:%d.%m.%Y}, viz rok {d['rok']})"
+    return f"nepřečteno – podání [{rok}] {d['soubor']} má ve výkazu datum roku {d['rok']} a zařadilo se k němu; ověř rok"
+
+
 def _uplnost(ico, podani, vybrane, docs, xml_bez_vzz=(), nevydane={}):
     vicelete = {y: p for p in podani for y in _roky_v_popisu(p) if y != p['rok']}
     roky = sorted({p['rok'] for p in podani} | {k[0] for k in vybrane if k[2] == 'jednotlivá'} | {k[0] for k, d in nevydane.items() if d} | set(vicelete))
@@ -1829,7 +1869,9 @@ def _uplnost(ico, podani, vybrane, docs, xml_bez_vzz=(), nevydane={}):
                 if vyk == 'VZZ' and rok in xml_bez_vzz and not st.startswith('nepřečteno – šablona'):
                     st = 'VZZ nepodána (XML podání obsahuje jen rozvahu)' + ('' if not st.startswith('nepřečteno') else '; PDF: ' + st)
                 row[f'stav_{vyk.lower()}'] = st
-                row[f'soubor_{vyk.lower()}'] = ' '.join(d['soubor'] for d in byrok.get(rok, []))
+                jinam = [d for d in docs if d.get('rok_podani') == rok and d['rok'] != rok] if st == 'bez dokumentu za tento rok' else []
+                if jinam: st = row[f'stav_{vyk.lower()}'] = _stav_jinam(rok, jinam)  # katalog 194: soubor nesmí zmizet beze slova
+                row[f'soubor_{vyk.lower()}'] = ' '.join(d['soubor'] for d in byrok.get(rok, []) or jinam)
                 row[f'jistota_{vyk.lower()}'] = ''
         row['konsolidace'] = int(any(k[0] == rok and k[2] == 'konsolidovaná' for k in vybrane))
         # katalog 161: soubor, který nejde otevřít, se hlásí vždy; „výkaz v dokumentech není“ se s ním nedá tvrdit

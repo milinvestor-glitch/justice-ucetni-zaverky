@@ -11,7 +11,7 @@ import vypocet as V_
 def vzor(obor='', nace=''):
     r = date.today().year - 1
     return {'obor': obor, 'nace': nace, 'zapsano': date.today().isoformat(), 'roky': [r - 7, r], 'prurez_od': r - 3, 'prurez_trzby_min': 1000, 'pasma_mil': [1, 10, 30, 100],
-            'panel_roky': None, 'min_n': 5, 'vek_k_roku': r + 1,
+            'panel_roky': None, 'vzorek_z': None, 'min_n': 5, 'vek_k_roku': r + 1,
             'mzda_majitele': {'hruba_mesicne': None, 'odvody': 0.338, 'max_majitelu': 3, 'zdroj': '', 'k_datu': ''},
             'trychtyr': {'trzby_min': 10000, 'trzby_max': None, 'marze_min': 0.10, 'rust_min': 0.05, 'zadluzeni_max': 0.70, 'let_min': 3, 'od': r - 5, 'posledni_min': r - 2, 'kraje': [], 'zduvodneni': ''},
             'priznaky': {'osobni_podil_min': 0.30, 'zbozi_podil_max': 0.50, 'marze_rozptyl_max': 0.15}, 'znacky_siti': [], 'poznamky_k_oboru': []}
@@ -32,6 +32,8 @@ def mil(x): return cs(x / 1000) + ' mil. Kč' if x is not None else '–'
 def rozp(s, f): return f"{f(s['median'])} (kvartily {f(s['q1'])} až {f(s['q3'])}, n = {s['n']})" if 'median' in s else f"málo firem (n = {s['n']})"
 def dil(s): return f"{pc(s['podil'])} ({s['pocet']} z {s['n']})" if 'podil' in s else f"málo firem (n = {s['n']})"
 def radek_stat(s, f): return [s['n']] + ([f(s['median']), f(s['q1']), f(s['q3']), f"{f(s['ci'][0])} až {f(s['ci'][1])}"] if 'median' in s else ['málo firem', '', '', ''])
+ZDROJE = dict(bankovni_uvery='banky', zavazky_spriznene='spřízněné firmy (ovládající osoba, podstatný vliv)', zavazky_spolecnici='společníci', prijate_zalohy='zálohy od zákazníků',
+              dluhopisy='dluhopisy', obchodni='dodavatelé', smenky_vypomoci='směnky a krátkodobé výpomoci')
 HL = ['n', 'medián', 'dolní kvartil', 'horní kvartil', '95% interval mediánu']
 
 
@@ -54,6 +56,8 @@ def tabulky(S, p):
         v = S['vlastnici']; T.append(('Věk nejstaršího majitele', ['věk', 'firem'], [list(x) for x in v['vek_pasma'].items()]))
         T.append(('Marže a tržby podle věku majitele', ['nejstarší majitel', *HL, 'medián tržeb'], [[a, *radek_stat(x['marze'], pc), mil(x['trzby'].get('median'))] for a, x in v['podle_veku'].items()]))
         T.append(('Změny vlastníků podle let', ['rok', 'firem na začátku roku', 'přibyl nový člověk', 'přibyla firma', 'vyměnili se všichni vlastníci'], [[str(r) + (' (neúplný)' if x['neuplny'] else ''), x['firem'], x['novy_clovek'], x['nova_firma'], x['vymena_vsech']] for r, x in v['zmeny'].items()]))
+    d = S['financovani']
+    if d['s_rozpisem'] >= p['min_n']: T.append(('Kdo firmy financuje', ['věřitel', 'firem s rozpisem', 'z toho má takový závazek', 'medián podílu na závazcích'], [[ZDROJE[k], d['s_rozpisem'], x['firem']['pocet'], pc(x['podil'].get('median'))] for k, x in d['zdroje'].items()]))
     c = S['kandidati']; T.append(('Výběr kandidátů', ['krok', 'firem', 'z toho v dalším kroku nejde posoudit'], [[n, x, c['nejde_posoudit'].get(c['kroky'][i + 1][0], '') if i + 1 < len(c['kroky']) else ''] for i, (n, x) in enumerate(c['kroky'])]))
     T.append(('Citlivost výběru', ['změna jedné podmínky', 'firem'], [[x['zmena'], x['firem']] for x in c['citlivost']]))
     if c['priznaky']: T.append(('Co u kandidátů prověřit', ['příznak', 'firem'], [list(x) for x in c['priznaky'].items()]))
@@ -67,9 +71,9 @@ def zprava(S, p, T, grafy, log):
         h, rr = tab[n]; w(f'\n**{n}**\n'); w('| ' + ' | '.join(map(str, h)) + ' |'); w('|' + '---|' * len(h)); [w('| ' + ' | '.join(map(str, x)) + ' |') for x in rr]; w('')
     def gr(n):
         if n in grafy: w(f'\n![{n}]({grafy[n]})\n')
-    n = m['vykazana']['n']; w(f"# Přehled oboru: {p['obor'] or 'NACE ' + p['nace']}\n")
+    n = t['prurez']['n']; vz = p.get('vzorek_z'); w(f"# Přehled {'vzorku firem z oboru' if vz else 'oboru'}: {p['obor'] or 'NACE ' + p['nace']}\n")
     w(f"NACE {p['nace']}, závěrky za roky {p['roky'][0]}–{p['roky'][1]}, zpracováno {date.today().isoformat()}. Zdroj čísel: účetní závěrky ze Sbírky listin (Ministerstvo spravedlnosti), seznam firem: Registr ekonomických subjektů (ČSÚ)" + (', vlastníci: veřejný rejstřík přes ARES (Ministerstvo financí)' if 'vlastnici' in S else '') + '.\n')
-    w('## Shrnutí\n'); w(f"- V oboru je {k['firem']} firem, existuje jich {k['existujicich']}. Čitelnou výsledovku má {k['s_vysledovkou']} z nich.")
+    w('## Shrnutí\n'); w((f"- **Jde o vzorek:** {k['firem']} firem z {p['vzorek_z']} v oboru" if vz else f"- V oboru je {k['firem']} firem") + f", existuje jich {k['existujicich']}. Čitelnou výsledovku má {k['s_vysledovkou']} z nich.")
     w(f"- Medián tržeb: {rozp(t['prurez'], mil)}."); w(f"- Medián EBITDA marže: {rozp(m['vykazana'], pc)}.")
     if 'mzda' in S and 'median' in S['mzda']['po_jedne']: w(f"- Po odečtení jedné tržní mzdy majitele klesne medián marže z {pc(S['mzda']['vykazana']['median'])} na {pc(S['mzda']['po_jedne']['median'])} (n = {S['mzda']['n']}, jen firmy vlastněné lidmi).")
     if 'vlastnici' in S and S['vlastnici']['vek_n'] >= mn: v = S['vlastnici']; w(f"- Nejstaršímu majiteli je aspoň 60 let v {v['vek_nad']['60']} z {v['vek_n']} firem ({pc(v['vek_nad']['60'] / v['vek_n'])}).")
@@ -86,7 +90,7 @@ def zprava(S, p, T, grafy, log):
     w(f"- Medián: {rozp(m['vykazana'], pc)}. Zápornou má {dil(m['zaporna'])}, aspoň 20 % má {dil(m['nad_20'])}."); w(f"- Medián EBITDA: {rozp(m['ebitda'], mil)}."); q = m['normalizace']
     if 'median' in q['vykazana']: w(f"- Normalizovaná EBITDA (bez zisku z prodeje majetku a bez rezerv: − (III.1 − F.1) + F.4) jde spočítat u {q['n']} z {n} firem ({q['z_xml']} z nich podalo výkaz v XML, není to náhodný výběr). Medián u nich: vykázaná {pc(q['vykazana']['median'])}, normalizovaná {pc(q['normalizovana']['median'])}. O víc než 2 p. b. se liší {dil(q['zmena_nad_2pb'])}.")
     z = m['prodej_materialu']; w(f"- Některé firmy účtují prodej materiálu nebo zboží do řádku III.2, mimo tržby, a marže jim pak vychází vysoká. Řádek je známý u {z['znamo']} firem a u {z['nad_10']} z nich přesahuje 10 % tržeb." + (f" Medián marže u firem se známým řádkem: {pc(z['marze_vykazana']['median'])}, po přičtení III.2 k tržbám {pc(z['marze_s_materialem']['median'])}." if 'median' in z['marze_vykazana'] and 'median' in z['marze_s_materialem'] else ''))
-    w(f"- Osobní náklady / tržby: {rozp(m['osobni_podil'], pc)}."); gr('marze'); tb('Marže podle velikosti'); tb('Marže podle kraje'); w('Když se 95% intervaly dvou skupin překrývají, rozdíl mediánů nejde brát jako doložený.\n')
+    w(f"- Osobní náklady / tržby: {rozp(m['osobni_podil'], pc)}."); gr('marze'); x = m['prodej_majetku']; w(f"- Prodej dlouhodobého majetku nebo nemovitostí (III.1) není v tržbách. U {x['vyrazeno']} firem přesahuje 10 % tržeb a jejich marže se do mediánů nepočítá. Řádek je známý u {x['znamo']} z {n} firem" + (f", u dalších {x['neznamy_nad_10']} jsou ostatní výnosy (III.) nad 10 % tržeb a jejich rozpis chybí, marže tam může být zkreslená" if x['neznamy_nad_10'] else '') + '.'); tb('Marže podle velikosti'); tb('Marže podle kraje'); w('Když se 95% intervaly dvou skupin překrývají, rozdíl mediánů nejde brát jako doložený.\n')
     pa = m['panel']
     if 'Stejné firmy v čase' in tab: w(f"Vývoj v čase je jen z {pa['firem']} firem, které mají výsledovku za všechny roky {pa['roky'][0]}–{pa['roky'][1]}. Firmy, které skončily nebo přestaly výsledovku zveřejňovat, v něm nejsou."); tb('Stejné firmy v čase'); gr('panel')
     else: w(f"Vývoj v čase na stejných firmách nejde ukázat, všechny roky má jen {pa['firem']} firem.\n")
@@ -106,6 +110,11 @@ def zprava(S, p, T, grafy, log):
     w('## Rozvaha a dluh\n'); w(f"Poslední rozvaha každé firmy od roku {p['prurez_od']} (n = {r['n']}, {r['chybi']} firem ji nemá nebo se nepřečetla).\n"); w(f"- Vlastní kapitál / aktiva: {rozp(r['vk_aktiva'], pc)}. Záporný vlastní kapitál má {dil(r['zaporny_vk'])}."); w(f"- Cizí zdroje / aktiva: {rozp(r['cizi_aktiva'], pc)}.")
     w(f"- Kapitálová náročnost: stálá aktiva / tržby {rozp(r['stala_trzby'], pc)}, odpisy / tržby {rozp(r['odpisy_trzby'], pc)}."); w(f"- Peníze / tržby: {rozp(r['penize_trzby'], pc)}.")
     w(f"- Bankovní úvěry ukazuje jen podrobná rozvaha, tady {r['uver_vykazan']} z {r['n']} firem. Úvěr z nich má {dil(r['s_uverem'])}, víc peněz než úvěrů {dil(r['vic_penez_nez_uveru'])}. Čistý dluh / EBITDA (jen kladná EBITDA): {rozp(r['cisty_dluh_ebitda'], cs)}. U ostatních firem se o úvěrech nedá říct nic. Z těch {r['uver_vykazan']} rozvah je {r['uver_z_xml']} z podání v XML, není to tedy náhodný výběr z oboru. Rozvaha s prázdným řádkem úvěrů se nepočítá jako nula, takže skutečný podíl firem s úvěrem může být nižší.\n")
+    d = S['financovani']; w('### Kdo firmy financuje\n')
+    if d['s_rozpisem'] >= mn:
+        w(f"Úplný rozpis závazků má {d['s_rozpisem']} z {d['rozvah']} firem ({d['z_xml']} z podání v XML, není to náhodný výběr), {d['bez_zavazku']} firem závazky nemá a u ostatních věřitele poznat nejde."); tb('Kdo firmy financuje')
+        w(f"- Půjčku od spřízněné firmy nebo společníka má {dil(d['skupina'])}."); w(f"- Vlastní kapitál / aktiva: {rozp(d['vk_aktiva'], pc)}. Spolu s půjčkami od skupiny a společníků: {rozp(d['vk_a_skupina_aktiva'], pc)}.\n")
+    else: w(f"Úplný rozpis závazků má jen {d['s_rozpisem']} z {d['rozvah']} firem, na závěr o oboru je to málo. Čísla po firmách jsou v `souhrn.csv`.\n")
     w('## Kandidáti pro PE a M&A\n'); w(f"Prahy byly zapsány {p['zapsano']}" + (". Tohle je první zaznamenaný běh. " if log[0] == 0 else ". Od prvního zaznamenaného běhu se nezměnily. " if not log[1] else f". **Od prvního běhu se {log[1]}× změnily, takže výběr nejde označit za předem daný.** ") + (p['trychtyr'].get('zduvodneni') or ''))
     w('Firma, u které podmínku nejde posoudit, výběrem neprojde. Neznamená to, že ji nesplnila.'); tb('Výběr kandidátů'); gr('trychtyr')
     if c['kroky'][-1][1] >= mn: w(f"Vybrané firmy: medián tržeb {mil(c['trzby'].get('median'))}, marže {pc(c['marze'].get('median'))}, roční růst {pc(c['rust'].get('median'))}." + (f" Mimo skupiny a firemní vlastníky je jich {c['mimo_skupiny']}." if c['mimo_skupiny'] is not None else ''))
@@ -173,6 +182,7 @@ def main(argv=None):
     p['priznaky'] = {**z['priznaky'], **(p['priznaky'] or {})}; firmy, val, upl, cizi = V_.nacti(a.data, a.firmy, a.res)
     if cizi: print(f'Pozor: {cizi} IČO z dat není v seznamu firem, vynechávám je')
     if not firmy or not upl: raise SystemExit('Žádná data: seznam firem nebo úplnost je prázdná')
+    if not p['vzorek_z']: p['vzorek_z'] = next((int(f['vzorek_z']) for f in firmy.values() if f.get('vzorek_z')), None)
     vl = V_.nacti_vlastniky(a.vlastnici)
     if vl is not None and set(firmy) - set(vl): raise SystemExit(f'U {len(set(firmy) - set(vl))} firem chybí vlastníci, nejdřív dokonči vlastnici.py')
     S, F, K = V_.prehled(firmy, val, upl, vl, p); S['pokryti']['stazenych_souboru'] = stazeno([a.listiny, os.path.join(a.data, 'data'), a.data], firmy); log = prahy(p, a.vystup); T = tabulky(S, p); g = {}

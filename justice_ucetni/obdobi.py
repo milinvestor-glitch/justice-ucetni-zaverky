@@ -12,6 +12,9 @@ _KE = re.compile(r'(?<!sestaveno )(?<!sestavena )(?:\bk|\bke\s+dni\s*:?|rozvahov
 _RAMECKY = re.compile(r'\bk[\s.]+((?:\d[\s.]+){7}\d)(?![\s.]*\d)')  # tiskopis: každá číslice data ve vlastním rámečku
 
 
+_NENI_KONEC = re.compile(r'predan|spravce\s+dane|zahajovac|sestaven')
+
+
 def _den(d, m, r):
     try: return _dt.date(int(r), int(m), int(d))
     except ValueError: return None
@@ -26,8 +29,27 @@ def rocni(od, do): return bool(od and do) and 350 <= (do - od).days <= 380
 def z_popisu(popis):
     """Konec období z popisu podání („[2020] rozvaha + příloha k 31.8.2020“); nejednoznačné / zahajovací rozvaha → None."""
     t = ND((popis or '').split(']', 1)[-1])
-    if re.search(r'predan|spravce\s+dane|zahajovac|sestaven', t): return None
+    if _NENI_KONEC.search(t): return None
     dny = {d for d in (_den(*m.groups()) for m in _KE.finditer(t)) if konec_mesice(d)}
+    return dny.pop() if len(dny) == 1 else None
+
+
+def vzor_rejstriku(podani):
+    """podani: [(rok podání, popis, datum)] všech listin firmy → (měsíc konce období, konec − rok podání), nebo None. Jen když popisy
+    aspoň dvou různých let shodně uvádějí konec mimo prosinec a se stejným posunem (katalog 198)."""
+    d = {(rok, z_popisu(p)) for rok, p, _ in podani if rok}
+    d = {(k.month, k.year - rok, k.year) for rok, k in d if k and k.month != 12}
+    vz = {x[:2] for x in d}
+    return vz.pop() if len(vz) == 1 and len(d) >= 2 else None
+
+
+def z_rejstriku(rok, popis, datum, vzor):
+    """Konec období podání, jehož popis ho výslovně neuvádí: datum listiny v rejstříku nebo „- 31.3.2026“ na konci popisu. Samo o sobě
+    to důkaz není (příklad: období do 30. 6., v rejstříku 31. 12.; příklad: datum o rok vedle), platí jen ve shodě se vzorem firmy."""
+    t = ND((popis or '').split(']', 1)[-1])
+    if not vzor or not rok or _NENI_KONEC.search(t): return None
+    m = re.search(r'[-–]\s*' + _D + r'\s*$', t); n = _DATA.match((datum or '').strip())
+    dny = {d for d in (_den(*x.groups()) for x in (m, n) if x) if konec_mesice(d) and (d.month, d.year - rok) == vzor}
     return dny.pop() if len(dny) == 1 else None
 
 
@@ -43,6 +65,19 @@ def ze_strany(t, ramecky=True):
             c = re.sub(r'\D', '', m.group(1)); d = _den(c[:2], c[2:4], c[4:])
             if konec_mesice(d) and 1990 < d.year < 2100: ke.add(d)
     return (None, ke.pop()) if len(ke) == 1 else None
+
+
+def zacatek(texty, konec):
+    """Začátek účetního období končícího dnem `konec`, když NENÍ roční: „běžné účetní období od 01.01.2021 do 30.06.2022“ kdekoli
+    v dokumentu (i v příloze). Slovo „období“ těsně před daty, jediný začátek, nejvýš 2 roky; roční období nebo rozpor → None."""
+    if not konec: return None
+    od = set()
+    for t in texty:
+        for m in re.finditer(r'obdobi[^\d]{0,40}?\bod\s*:?\s*' + _D + r'\s*(?:do|-|–)\s*:?\s*' + _D, t):
+            a, b = _den(*m.groups()[:3]), _den(*m.groups()[3:])
+            if a and b == konec and a < b: od.add(a)
+    a = od.pop() if len(od) == 1 else None
+    return a if a and not rocni(a, konec) and (konec - a).days <= 740 else None
 
 
 def z_vykazu(texty):

@@ -408,6 +408,8 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
     st_o = {int(x) - 1 for r in res.values() if r for x in str(r.get('strana') or '').split(',') if x} | {s - 1 for s in tr['strany_vzz'] + tr['strany_rozv']}
     tr['obdobi_vykazu'] = _obdobi.z_vykazu([(ND(' '.join(w[3] for w in ws)), ocr_) for i in sorted(st_o) if 0 <= i < n
                                             for ws, ocr_ in [(text_pages[i], False)] + [(cache.get((zi, i)), True) for zi in range(len(zdroje))] if ws])
+    # období jiné než roční uvádí často jen příloha → začátek se hledá na všech stranách (katalog 193)
+    tr['zacatek_obdobi'] = _obdobi.zacatek([ND(' '.join(w[3] for w in ws)) for ws in [*text_pages, *cache.values()] if ws], (tr['obdobi_vykazu'] or (None, None))[1])
     # titulek VZZ bez přečtené tabulky (pro status). Katalog 107: jen nadpis výkazu nebo strana s popisky řádků VZZ; ne věta
     # přílohy „doplňující informace k rozvaze a výkazu zisku a ztrát“ (dřív stačila jakákoli zmínka → falešné „titulek bez tabulky“)
     tr['vzz_titulek'] = [i + 1 for i, ws in enumerate(p1) if ws and _titulek_vzz(ws, PP1[i][0])]

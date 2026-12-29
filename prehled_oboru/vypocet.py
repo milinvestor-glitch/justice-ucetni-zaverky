@@ -1,9 +1,11 @@
 """Výpočty pro přehled oboru. Bez vstupů a výstupů na disk kromě načítání; hodnoty v tis. Kč.
 Zásada: co se nepřečetlo nebo má nízkou jistotu, je None (mezera). Nikdy nula, nikdy „nesplněno“."""
-import csv, json, math, os
+import csv, json, math, os, sys
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from statistics import median, quantiles
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from justice_ucetni.financovani import SKUPINY, rozpis
 
 KRAJE = {'CZ010': 'Praha', 'CZ020': 'Středočeský', 'CZ031': 'Jihočeský', 'CZ032': 'Plzeňský', 'CZ041': 'Karlovarský', 'CZ042': 'Ústecký',
          'CZ051': 'Liberecký', 'CZ052': 'Královéhradecký', 'CZ053': 'Pardubický', 'CZ063': 'Vysočina', 'CZ064': 'Jihomoravský',
@@ -11,7 +13,7 @@ KRAJE = {'CZ010': 'Praha', 'CZ020': 'Středočeský', 'CZ031': 'Jihočeský', 'C
 ZNAMENKA = {'I': 1, 'II': 1, 'III': 1, 'A': -1, 'B': -1, 'C': -1, 'D': -1, 'E': -1, 'F': -1}      # součet = provozní VH
 # klíče parseru: III.1 a III.2 prodej majetku a materiálu, F.1 a F.2 jejich zůstatková cena, F.4 rezervy
 III1, III2, F1, F4 = 'UB21', 'UB22', 'UB25', 'UB28'
-UVER_DL, UVER_KR = 'UD35', 'UD50'                                                               # C.I.2 a C.II.2 závazky k úvěrovým institucím
+PRAH_PRODEJ = 0.10                                                                              # III.1 nad 10 % tržeb: marže neříká nic o provozu, do statistik nejde
 KRIT = ['trzby', 'marze', 'rust', 'zadluzeni']
 
 
@@ -97,6 +99,8 @@ def vysledovka(val, ico, rok):
     n = None if None in (d['iii1'], d['f1'], d['f4']) else e - (d['iii1'] - d['f1']) + d['f4']
     d['ebitda_norm'] = n; d['marze_norm'] = n / t if n is not None and t > 0 else None
     d['marze_s_materialem'] = e / (t + d['iii2']) if d['iii2'] is not None and t + d['iii2'] > 0 else None
+    d['prodej_majetku'] = d['iii1'] is not None and d['iii1'] > PRAH_PRODEJ * max(t, 0)
+    if d['prodej_majetku']: d['marze'] = d['marze_norm'] = d['marze_s_materialem'] = None
     return d, ''
 
 
@@ -105,8 +109,8 @@ def rozvaha(val, ico, rok):
         x = val.get((ico, rok, 'ROZ', k)); return x[0] if x and x[1] != 'nizka' else None
     A, C, V = g('AKT'), g('CIZ'), g('VK')
     if A is None or C is None or V is None: return None
-    u = (g(UVER_DL), g(UVER_KR))
-    return dict(aktiva=A, cizi=C, vk=V, stala=g('B_STALA'), penize=g('PENIZE'), uver=sum(u) if None not in u else None, jistota=val[(ico, rok, 'ROZ', 'AKT')][1], soubor=val[(ico, rok, 'ROZ', 'AKT')][2])
+    fin, uplny = rozpis(g)
+    return dict(aktiva=A, cizi=C, vk=V, stala=g('B_STALA'), penize=g('PENIZE'), uver=fin['bankovni_uvery'], zavazky=g('ZAV'), fin=fin, rozpis_uplny=uplny, jistota=val[(ico, rok, 'ROZ', 'AKT')][1], soubor=val[(ico, rok, 'ROZ', 'AKT')][2])
 
 
 def trida(stav):
@@ -252,6 +256,7 @@ def priznaky(f, p, mzda):
         if f.get('n_fo') and v['osobni'] is not None and v['osobni'] / v['trzby'] < p['priznaky']['osobni_podil_min']: out.append('nízké osobní náklady, majitel si možná neplatí mzdu')
         if f.get('n_fo') and mzda and (v['ebitda'] - mzda) / v['trzby'] < (p['trychtyr'].get('marze_min') or 0): out.append('po mzdě majitele pod prahem marže')
         if v['zbozi'] / v['trzby'] > p['priznaky']['zbozi_podil_max']: out.append('převažuje prodej zboží')
+        if v['prodej_majetku']: out.append('prodej majetku (III.1) nad 10 % tržeb, marži nepoužívat')
         if (v['iii2'] if v['iii2'] is not None else v['iii'] or 0) > .1 * v['trzby']: out.append('velké ostatní výnosy (III.), prověřit tržby')
         if v['ebitda_norm'] is not None and abs(v['ebitda_norm'] - v['ebitda']) > .2 * abs(v['ebitda']): out.append('normalizace mění EBITDA o víc než 20 %')
         if r - 1 in f['vzz'] and v['trzby'] < .95 * f['vzz'][r - 1]['trzby']: out.append('tržby v posledním roce klesly')
@@ -261,7 +266,7 @@ def priznaky(f, p, mzda):
 
 
 def trychtyr(F, p):
-    t = p['trychtyr']; kraje = set(t.get('kraje') or []); kroky = [('Firmy v oboru', list(F.values()))]
+    t = p['trychtyr']; kraje = set(t.get('kraje') or []); kroky = [('Firmy ve vzorku' if p.get('vzorek_z') else 'Firmy v oboru', list(F.values()))]
     def krok(n, c): kroky.append((n, [f for f in kroky[-1][1] if c(f)]))
     if kraje: krok('Ve zvolených krajích', lambda f: f['kraj'] in kraje)
     krok('Existující', lambda f: not f['zanikla']); krok('Se závěrkou', lambda f: f['podala']); krok('S čitelnou výsledovkou', lambda f: f['vzz'])
@@ -339,8 +344,10 @@ def prehled(firmy, val, upl, V, p, dnes=None):
     if not pr and n_let:
         konec = max(r for r in n_let if n_let[r] >= .7 * max(n_let.values())); pr = [max(roky[0], konec - 4), konec]
     PR = range(pr[0], pr[1] + 1) if pr else (); pan = [f for f in F.values() if PR and all(r in f['vzz'] and f['vzz'][r]['trzby'] >= p['prurez_trzby_min'] for r in PR)]
-    norm = [(v['marze'], v['marze_norm']) for _, v in X if v['marze_norm'] is not None]; pod = lambda key, naz: {n: stat([v['marze'] for f, v in X if key(f, v) == n], mn) for n in naz}
-    S['marze'] = dict(vykazana=stat([v['marze'] for _, v in X], mn), zaporna=podil([v['marze'] < 0 for _, v in X], mn), nad_20=podil([v['marze'] >= .2 for _, v in X], mn), hodnoty=sorted(round(v['marze'], 4) for _, v in X),
+    norm = [(v['marze'], v['marze_norm']) for _, v in X if v['marze_norm'] is not None and v['marze'] is not None]; pod = lambda key, naz: {n: stat([v['marze'] for f, v in X if key(f, v) == n], mn) for n in naz}
+    S['marze'] = dict(vykazana=stat([v['marze'] for _, v in X], mn), zaporna=podil([None if v['marze'] is None else v['marze'] < 0 for _, v in X], mn), nad_20=podil([None if v['marze'] is None else v['marze'] >= .2 for _, v in X], mn),
+                      hodnoty=sorted(round(v['marze'], 4) for _, v in X if v['marze'] is not None),
+                      prodej_majetku=dict(znamo=sum(v['iii1'] is not None for _, v in X), vyrazeno=sum(v['prodej_majetku'] for _, v in X), neznamy_nad_10=sum(v['iii1'] is None and (v['iii'] or 0) > PRAH_PRODEJ * v['trzby'] for _, v in X)),
                       ebitda=stat([v['ebitda'] for _, v in X], mn), podle_velikosti=pod(lambda f, v: pas(v['trzby']), [n for n, *_ in P]), podle_kraje=pod(lambda f, v: f['kraj'], sorted({f['kraj'] for f, _ in X})),
                       panel=dict(roky=pr, firem=len(pan), marze={r: stat([f['vzz'][r]['marze'] for f in pan], mn) for r in PR}, trzby={r: stat([f['vzz'][r]['trzby'] for f in pan], mn) for r in PR}),
                       normalizace=dict(n=len(norm), z_xml=sum(v['marze_norm'] is not None and v['soubor'].lower().endswith('.xml') for _, v in X), vykazana=stat([a for a, _ in norm], mn), normalizovana=stat([b for _, b in norm], mn), zmena_nad_2pb=podil([abs(a - b) > .02 for a, b in norm], mn)),
@@ -351,7 +358,7 @@ def prehled(firmy, val, upl, V, p, dnes=None):
     m = p.get('mzda_majitele'); mzda = None
     if m and m.get('hruba_mesicne'):
         if not m.get('zdroj'): raise SystemExit('mzda_majitele nemá v parametrech zdroj; doplň ho, bez zdroje se číslo nepoužije')
-        mzda = m['hruba_mesicne'] * 12 * (1 + m['odvody']) / 1000; L = [(f, v) for f, v in X if f['n_fo']]
+        mzda = m['hruba_mesicne'] * 12 * (1 + m['odvody']) / 1000; L = [(f, v) for f, v in X if f['n_fo'] and v['marze'] is not None]
         po = lambda f, v, k: (v['ebitda'] - mzda * k) / v['trzby']; k_ = lambda f: min(f['n_fo'], m.get('max_majitelu') or 3)
         S['mzda'] = dict(rocni_naklad=mzda, vstup=m, n=len(L), vykazana=stat([v['marze'] for _, v in L], mn), po_jedne=stat([po(f, v, 1) for f, v in L], mn), po_vsech=stat([po(f, v, k_(f)) for f, v in L], mn),
                          zaporna_po_jedne=podil([po(f, v, 1) < 0 for f, v in L], mn),
@@ -370,6 +377,11 @@ def prehled(firmy, val, upl, V, p, dnes=None):
                         stala_aktiva=stat([z['stala'] / z['aktiva'] if z['stala'] is not None else None for _, z, _ in RR], mn), stala_trzby=stat([k_trzbam(z, f, r, 'stala') for f, z, r in RR], mn), penize_trzby=stat([k_trzbam(z, f, r, 'penize') for f, z, r in RR], mn),
                         odpisy_trzby=stat([v['odpisy'] / v['trzby'] for _, v in X], mn), uver_vykazan=len(U), uver_z_xml=sum(z['soubor'].lower().endswith('.xml') for _, z, _ in U), s_uverem=podil([z['uver'] > 0 for _, z, _ in U], mn), cisty_dluh_ebitda=stat(nd, mn),
                         vic_penez_nez_uveru=podil([z['penize'] > z['uver'] if z['penize'] is not None else None for _, z, _ in U], mn))
+    D = [z for _, z, _ in RR if z['rozpis_uplny'] and z['zavazky']]                                # úplný rozpis závazků a nějaké závazky
+    skup = lambda z: z['fin']['zavazky_spriznene'] + z['fin']['zavazky_spolecnici']
+    S['financovani'] = dict(rozvah=len(RR), bez_zavazku=sum(z['zavazky'] == 0 for _, z, _ in RR), s_rozpisem=len(D), z_xml=sum(z['soubor'].lower().endswith('.xml') for z in D),
+                            zdroje={k: dict(firem=podil([z['fin'][k] > 0 for z in D], mn), podil=stat([z['fin'][k] / z['zavazky'] for z in D], mn)) for k in SKUPINY},
+                            skupina=podil([skup(z) > 0 for z in D], mn), vk_aktiva=stat([z['vk'] / z['aktiva'] for z in D], mn), vk_a_skupina_aktiva=stat([(z['vk'] + skup(z)) / z['aktiva'] for z in D], mn))
     # 7 kandidáti
     S['kandidati'], K = trychtyr(F, p)
     for f in F.values(): f['priznaky'] = priznaky(f, p, mzda)
