@@ -1,6 +1,6 @@
 """Validace společná pro všechny zdroje (XML, text, OCR, vision). Počítá ji vždy skript, nikdy model (chyba 21)."""
 from .sablony import VZZ_IDENTITY, VZZ_C_VOLNE_ZNAMENKO, ROZ_IDENTITY, TOLERANCE, VZZ_RADKY, ROZ_A, ROZ_P, VZZ_U_IDENTITY
-from .cteni import ident_ok
+from .cteni import ident_ok, opacna_zmena_zasob
 
 
 def identity_xml(x, obdobi='cur'):
@@ -32,13 +32,15 @@ def validuj_vzz(v):
     if all(not v.get(k) for k in ('I', 'II', 'A', 'D', 'P')):
         return False, 'nulový výkaz (identita 0 = 0 nic neověřuje)'
     full = {k: v.get(k, 0) for k in ('I', 'II', 'A', 'B', 'C', 'D', 'E', 'E1', 'III', 'F', 'P')}
+    if opacna_zmena_zasob(full): return True, 'provozní VH = identita (změna stavu zásob je ve výkazu s opačným znaménkem)'
     return (True, 'provozní VH = identita') if ident_ok(full) else (False, 'provozní VH ≠ součet položek')
 
 
-def validuj_roz(r):
+def validuj_roz(r, zaokr=False):
     """r = {AKT, PAS, VK?, CIZ?}. Vrací (ok_celkem, ok_struktura, popis)."""
     if r.get('AKT') == r.get('PAS') == 0 and r.get('VK') and r.get('VK') == -r.get('CIZ', 0):  # katalog 185
         return True, True, 'nulová bilance: VK + cizí zdroje = 0 přesně'
+    if zaokr and r.get('AKT') and abs(r['AKT'] - (r.get('PAS') or 0)) == 1: r = {**r, 'AKT': r['PAS']}  # katalog 206
     if not r.get('AKT') or r.get('AKT') != r.get('PAS'):
         return False, False, 'aktiva ≠ pasiva'
     if 'VK' in r and 'CIZ' in r:

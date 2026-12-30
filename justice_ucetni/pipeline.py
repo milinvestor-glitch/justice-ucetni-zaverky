@@ -342,7 +342,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                     okc = oks = all(k in per for k in ('PAS', 'VK', 'CIZ')) and per['VK'] + per['CIZ'] == per['PAS']
                     popis = 'jen pasiva: VK + cizí zdroje = pasiva přesně'
                 else:
-                    okc, oks, popis = validuj_roz({k: hod[k][0] for k in hod})
+                    okc, oks, popis = validuj_roz({k: hod[k][0] for k in hod}, bool(res.get('zaokrouhleni')))
                     # katalog 182 (příklad: 23 + 593 + časové rozlišení 156 = 772): vysoké časové rozlišení není nesoulad, součet tří přečtených čísel vychází přesně
                     cas_ = ((res.get('navic') or {}).get('cur' if druh == 'PDF-bezne' else 'pri') or {}).get('CAS_ROZL_P')
                     if okc and not oks and cas_ and cas_ > 0 and all(per.get(k) for k in ('VK', 'CIZ', 'PAS')) and per['VK'] + per['CIZ'] + cas_ == per['PAS'] \
@@ -358,7 +358,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                     for k in ('VK', 'CIZ', 'ZAV'): hod.pop(k, None); jist.pop(k, None)
                 # z OCR jen PŘESNĚ: VK + CZ (+ přečtené časové rozlišení pasiv) = pasiva ±2; 5% tolerance (časové rozlišení)
                 # pustila OCR chybu číslice (příklad: CZ 167 místo 157, tessdata_fast) – chyba 74
-                if res.get('zdroj') in ('ocr', 'text+ocr') and 'VK' in hod and 'CIZ' in hod and not res.get('shoda_metod'):
+                if _z_ocr(res) and 'VK' in hod and 'CIZ' in hod and not res.get('shoda_metod'):
                     nv_ = (res.get('navic') or {}).get('cur' if druh == 'PDF-bezne' else 'pri') or {}
                     cas = nv_.get('CAS_ROZL_P', 0); cas = round(cas / f) if f != 1 else cas
                     if abs(hod['VK'][0] + hod['CIZ'][0] + cas - hod['PAS'][0]) > 2:
@@ -369,7 +369,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                     rez = round(rez / f) if f != 1 else rez
                     if 'CIZ' not in hod or abs(hod['CIZ'][0] - rez - hod['ZAV'][0]) > 2:
                         hod.pop('ZAV'); jist.pop('ZAV', None)
-                ocr_zdroj = res.get('zdroj') in ('ocr', 'text+ocr')
+                ocr_zdroj = _z_ocr(res)
                 # aktiva = pasiva z OCR samo nestačí (příklad: shodná, ale chybná dvojice čísel) – platí i pro čtení
                 # podle čísel řádků, které AKT/PAS ověřuje stejnou dvojicí sloupců
                 if ocr_zdroj and not oks and not res.get('shoda_metod') and not res.get('bkn_ok'):
@@ -415,6 +415,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                 pozn.append(f"OCR tisícovka dopočtena z identity ({res['oprava_tisicovky']})"); jist = {k: 'nizka' for k in jist}
             if res.get('kvalita_textu_nizka'):
                 pozn.append('nekvalitní textová vrstva'); jist = {k: 'nizka' for k in jist}
+            if res.get('zaokrouhleni') and druh == 'PDF-bezne': pozn.append('aktiva a pasiva se ve výkazu liší o 1 (zaokrouhlení firmy)')  # katalog 206
             if res.get('jednotky_zmena'): pozn.append(res['jednotky_zmena']); jist = {k: ('stredni' if j == 'vysoka' else j) for k, j in jist.items()}
             if res.get('pokracovani_neprecteno'): kontroly.append(f"POKRAČOVÁNÍ PASIV nepřečteno: konec pasiv na přečtených stranách není, strana {res['pokracovani_neprecteno']} nemá čitelný text")  # katalog 184
             if res.get('jednotky_halere') and f == 1: kontroly.append(ROZPOR_HALERE)  # katalog 179, rozhodne _rozhodni_halere
@@ -455,12 +456,15 @@ DUVOD_NEPRECTENO = {'nečitelná buňka': 'číslo v buňce je nečitelné', 'so
                     'nejednoznačný řádek': 'řádek nelze jednoznačně určit', 'nejistý popisek řádku': 'popisek nebo poloha čísla nejisté a součet je nepotvrdil'}
 
 
+def _z_ocr(res): return res.get('zdroj') in ('ocr', 'text+ocr') or bool(res.get('text_ze_skenu'))  # katalog 201
+
+
 def _podrobne_radky(vyk, res, per, hod, f):
     """Katalog 154: podrobné řádky (osnova vyhlášky) jednoho období. Kotvy = jen hodnoty, které výkaz opravdu vydává.
     Vrací ({klíč: (tis. Kč, řádek, jistota, poznámka)}, {klíč: (řádek, důvod, čtená hodnota)}, počet řádků s číslem bez určeného popisku | None, řádky bez čísla)."""
     cteni = res.get('podrobne') or []
     if not cteni: return {}, {}, None, set()
-    ocr_ = res.get('zdroj') in ('ocr', 'text+ocr'); syr = {**((res.get('navic') or {}).get(per) or {}), **(res.get(per) or {})}
+    ocr_ = _z_ocr(res); syr = {**((res.get('navic') or {}).get(per) or {}), **(res.get(per) or {})}
     H = rozpad.spoj(vyk, [x[per] for x in cteni], {k: syr[k] for k in hod if isinstance(syr.get(k), int)}, ocr_)
     if not H: return {}, {}, None, set()
     podr, nepr = {}, {}
@@ -659,6 +663,8 @@ def _radky_vykazu(c):
 def _posunute_radky(O, N):
     """Katalog 168 (příklad: vlastní kapitál 72, rezervy 0 × sloupec minulého období v t+1 0 a 72): číslo řádku stojí v t+1 v jiném
     řádku a na jeho místě je nula, a přitom oba řádky nepatří pod tentýž součet (tam jde o přeskupení dlouhodobé × krátkodobé).
+    Přeskupení je i podřádek výsledovky, jehož nadřazený řádek nese totéž číslo a pod tentýž součet patří
+    (katalog 199, příklad: VII 140 → VI a VI.2 140).
     → {řádek}: čísla zapsaná o řádek vedle."""
     vadne = set()
     nadr = {(t, n): (t, s) for t in _ROVNICE for s, sl in STROM_XML[t] for n in sl}
@@ -670,6 +676,8 @@ def _posunute_radky(O, N):
             tq, m = _rad(q)
             if tq != t or q == r or w != v or h(O, q): continue
             if nadr.get((u, n)) == nadr.get((u, m)) or (u, m) == nadr.get((u, n)) or (u, n) == nadr.get((u, m)): continue
+            o = nadr.get((u, m))
+            if t == 'VZZ' and o and nadr.get(o) == nadr.get((u, n)) and h(N, f'{t}.{o[1]}') == v: continue
             vadne |= {r, q}
     return vadne
 
@@ -1322,6 +1330,21 @@ def _rozbal(f, koren, tmp):
         return [(None, rel, f'poškozený ZIP ({str(e)[:60]})')]
 
 
+def _drobne_z_ocr(c):
+    """Katalog 200 (příklad: časové rozlišení na skenu 0, přečteno 1, aktiva 5 655 = 5 615 + 40): číslo 1 nebo 2 ze skenu, bez kterého
+    součet vychází přesně a s ním ne, je spíš šmouha než hodnota; tolerance ±2 ho jinak pustí. → řádek je nepřečtený, čtení zůstane v důvodu."""
+    if 'OCR' not in (c.get('metoda') or ''): return
+    R = _radky_vykazu(c); cizi = c.get('z_t1') or {}
+    for r, (k, v, _) in list(R.items()):
+        t, n = _rad(r)
+        if not 1 <= abs(v or 0) <= 2 or k in cizi or k in (c.get('vzorce') or {}) or t not in _PREF_XML: continue
+        for s, sl in STROM_XML[_PREF_XML[t]]:
+            if n not in sl or not R.get(f'{t}.{s}', (0, 0))[1]: continue
+            if sum(z * (R[f'{t}.{m}'][1] or 0) for m, z in sl.items() if f'{t}.{m}' in R) - R[f'{t}.{s}'][1] != sl[n] * v: continue
+            c['hodnoty'].pop(k, None); c['jistota'].pop(k, None); (c.get('podrobne') or {}).pop(k, None)
+            c.setdefault('neprectene', {})[k] = (r, f'na skenu přečteno {v}, součet ale vychází přesně bez něj – ověř na stránce', v); break
+
+
 def _rozpor_vh(vybrane):
     """Katalog 197 (příklady): konečná rozvaha a výsledovka roku bývají z různých závěrek a VH za období se pak liší.
     Každý výkaz sám o sobě vychází, rozdíl pozná jen porovnání až po výběru → nízká jistota obou čísel a zdroje v poznámce."""
@@ -1610,6 +1633,7 @@ def zpracuj_firmu(ico, podani, ocr=None, koren='', vsechna=()):
         if c['vykaz'] == 'ROZ' and zap:
             c['kontroly'].append('NEVĚROHODNÉ: záporné ' + ', '.join(f'{k} = {v}' for k, v in zap))
             c['jistota'] = {k: ('stredni' if j == 'vysoka' else j) for k, j in c['jistota'].items()}
+    for c in vybrane.values(): _drobne_z_ocr(c)
     _rozpor_vh(vybrane)
     for c in vybrane.values():  # katalog 179: tisíce doložené jen osobními náklady nemají vysokou jistotu ani po shodě s t+1
         if any(t.startswith(TISICE_MZDY) for t in c['kontroly']): c['jistota'] = {k: ('stredni' if j == 'vysoka' else j) for k, j in c['jistota'].items()}

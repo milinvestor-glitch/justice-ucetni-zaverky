@@ -78,12 +78,43 @@ Výstupem jsou `souhrn.csv` (hlavní ukazatele), `radky.csv` (všechny řádky s
 
 ## Přesnost
 
-Tabulky níže platí pro verzi parseru `9439dcb` (27. 12. 2026). Kód v této složce je novější, 29. 12. 2026 se opravovaly chyby nalezené na jiných firmách (viz „Změny od měření“).
+Parser se měřil dvakrát: 27. 12. 2026 na náhodných firmách ze všech oborů a 29.–30. 12. 2026 na pekárnách. V obou případech na firmách, které předtím neviděl.
 
-Nová verze na stejných listinách: všechna čísla, která vydaly obě verze, jsou shodná. Vyhodnocení tím zůstává stejné, včetně obou chyb. Nová verze navíc správně nevydá rozvahu 2021 u jedné firmy, jejíž první účetní období trvalo od listopadu 2021 do konce roku 2022. Je to kontrola, že oprava nic nepokazila, ne nové nezávislé měření: vzorek už byl známý a skeny se nečetly znovu.
+### Test na pekárnách (30. 12. 2026)
 
-### Změny od měření
+Výrobci pečiva (CZ-NACE 10.71), jen s.r.o. a a.s. se známým počtem zaměstnanců. U každé firmy jeden náhodně vybraný rok. Počítají se nenulové hodnoty.
 
+| | 20 firem, PDF i XML | 63 firem, jen PDF proti XML téže firmy |
+|---|---|---|
+| nenulových hodnot | 1 071 | 2 696 |
+| správně | 993 | 2 510 |
+| zkomolené nebo vymyšlené číslo | 0 | 0 |
+| správné číslo na nesprávném řádku | 1 | 2 |
+| nevydáno | 58 (5,4 %) | 125 (4,6 %) |
+
+Zbytek do celku jsou hodnoty, které firma změnila v závěrce za další rok. Parser pak vydá novější číslo a původní uloží jako jinou variantu.
+
+Celkem jsou to 3 chyby na zhruba 3 500 vydaných hodnot. S 95% jistotou podíl chyb nepřesahuje asi 1 ze 400. Tato mez bere hodnoty jako nezávislé, hodnoty jedné firmy na sobě ale závisí.
+
+**Tyto výsledky platí pro verze kódu, které na těch firmách běžely, ne přesně pro tuto.** Všechny tři chyby se potom opravily, spolu s častými příčinami nevydaných hodnot. Po opravách mají tytéž firmy 0 špatných hodnot a 2,6 % nevydaných. To už není nezávislý výsledek, protože se opravovalo i podle nich.
+
+Slabiny testu:
+
+- Srovnávací hodnoty z PDF četl jazykový model z obrázků stran dřív, než na firmách běžel parser. Hlavní hodnoty potom prošel člověk, podrobné řádky ne.
+- Firmy, které podávají i XML, mívají čitelnější PDF. Druhý sloupec je proto nejspíš o něco lepší než běžný stav.
+- U dalších 57 pekáren, které podaly jen PDF, se správnost neměřila. U 4 z nich parser nevydal nic.
+- Všechno jsou pekárny, u jiných oborů může výsledek vyjít jinak.
+
+### Test na náhodných firmách (27. 12. 2026)
+
+Zbytek oddílu Přesnost platí pro verzi parseru `9439dcb`. Kód v této složce je novější. Kontrola na stejných listinách nenašla proti verzi z 29. 12. žádné nové špatné číslo ani pokles pokrytí. Je to kontrola, že opravy nic nepokazily, ne nové nezávislé měření.
+
+### Změny od tohoto měření
+
+- Řádky se stejným názvem (třeba dlouhodobé a krátkodobé pohledávky z obchodních vztahů) rozliší podle vytištěného označení.
+- Přečte výkaz s řádky v náhodném pořadí a název rozdělený na dva řádky. Chybějící součtový řádek už nezahodí sousední hodnoty.
+- Razítko auditorské firmy s jejím IČO už neznamená, že výkaz patří jiné firmě.
+- Čáru tabulky ze skenu už nevydá za číslici bez potvrzení druhým čtením nebo přesným součtem.
 - Firmy oboru se vybírají podle CZ-NACE 2025. Dřív program hledal kód ve sloupci se starým tříděním a u změněných kódů (třeba 68.12) vybral jiné firmy.
 - Když účetní období v PDF netrvalo rok, minulý sloupec se nevydává za předchozí rok.
 - U firem s hospodářským rokem bere program konec období i z popisu a data listin v `index.json`, když se na něm shodují aspoň dva roky. Rok závěrky pak nezávisí na tom, které roky si vybereš.
@@ -148,7 +179,9 @@ Starší verze `6725214` měla na jiných 120 náhodných firmách 15 špatných
 - Závěrečný řádek běhu nemusí upozornit, že je některý výkaz neúplný. Rozhoduje `uplnost.csv` a prázdná pole v `souhrn.csv`.
 - Závěrky ve formátu XHTML/iXBRL a staré soubory Office (`.ole`) neumí otevřít. Které to jsou, vypíše v `uplnost.csv`, sloupec `neprectene_soubory`.
 - Řada malých firem výsledovku nezveřejňuje. Přehled oboru proto neplatí pro celý trh.
-- Skeny jsou pomalé, na běžném počítači desítky sekund na stranu.
+- Skeny jsou pomalé, na běžném počítači desítky sekund na stranu. Firma se 180 naskenovanými stranami trvala skoro 3 hodiny, když vedle ní běželo osm dalších.
+- Když ve výkazu nesedí součet s podřádky, podrobné řádky se nevydají („řádek nepřečten – součet s podřádky nesedí“), i když jsou čitelné. Chyba může být ve výkazu samotném.
+- Některé skeny, výkazy na barevném podkladu a graficky upravené výroční zprávy nepřečte.
 - Vlastníci v přehledu oboru se berou z veřejného API ARES. Ukládá se zástupný klíč osoby, rok narození a data zápisů, ne jména. Po dokončení přehledu tu složku smaž.
 - Není to účetní, daňové ani investiční poradenství.
 

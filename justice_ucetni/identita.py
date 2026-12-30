@@ -10,6 +10,10 @@ POPISEK = re.compile(r'^\W*(?:[i1l|]c[o0]?|identifikacni|d[i1l|]c)\W*(?:cislo)?\
 _ICO_TXT = re.compile(r'(?<![a-z0-9])(?:[i1l]c[o0]?|identifikacni\s+cislo(?:\s+osoby)?|d[i1l]c)(?![a-z])[\W_]{0,6}(?:cz)?[\W_]{0,3}((?:\d[ .|\[\]]{0,3}){6,7}\d)(?![\d,])')
 
 
+_AUDITOR = re.compile(r'auditorsk\w*\s+(?:spolecnost|firm)|\bauditor(?:a|em|ka|ky)?\b\W*(?::|jmen|ing\b|c\W?\s*opravn|razitk)|(?:jmeno|nazev|podpis|razitko|udaje)\s+(?:\w+\s+){0,2}auditor'
+                      r'|\baudit\w{0,3}\W+(?:\w+\W+)?(?:spol\b|s\W{0,2}r\W{0,2}o\b|a\W{0,2}s\b)')  # katalog 219: razítko „XY audit spol. s r.o.“
+
+
 def platne_ico(s):
     """Kontrolní součet IČO (váhy 8…2, mod 11)."""
     if not re.fullmatch(r'\d{8}', s) or s == '00000000': return False
@@ -28,6 +32,9 @@ def _cislice(s): return re.sub(r'\D', '', s)
 def ico_strany(ws, tol):
     """Platná IČO s popiskem na straně: na témže řádku, nebo v buňce pod popiskem (tiskopis s rámečky)."""
     L = radky(ws, tol); out = set()
+    # katalog 202 (příklad): IČO auditora v podpisové části výkazu není IČO jiné firmy → řádky od zmínky o auditorovi se neberou
+    k = next((i for i, l in enumerate(L) if _AUDITOR.search(ND(' '.join(w[3] for w in l['w'])))), None)
+    if k is not None: L = L[:k]; ws = [w for l in L for w in l['w']]
     for t in [' '.join(w[3] for w in l['w']) for l in L] + [' '.join(w[3] for w in ws)]:
         for m in _ICO_TXT.finditer(ND(t)):
             d = _cislice(m.group(1)).zfill(8)

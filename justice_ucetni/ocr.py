@@ -367,7 +367,7 @@ class RapidOcr:
         ex.shutdown(wait=False)
         f = 200.0 / self.dpi
         rows = []
-        for slova in (r.word_results or ()):  # po řádcích detektoru: (text, skóre, box 4 bodů) pro každé slovo
+        for slova in (x for x in r.word_results or () if x and len(x[0]) == 3):  # prázdná strana vrací prázdný řádek (příklad)  # po řádcích detektoru: (text, skóre, box 4 bodů) pro každé slovo
             for t, sk, box in slova:
                 t = str(t).strip()
                 if not t: continue

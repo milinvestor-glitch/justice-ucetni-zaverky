@@ -52,6 +52,9 @@ def radky(ws, tol):
     return L
 
 
+def linka_jako_1(a, b): return bool(re.fullmatch(r'\(?-?[1-9]\d{0,2}(?: \d{3})*', a) and re.fullmatch(r'\d{3}1', b))
+
+
 def cisla(l, gap):
     """Čísla na řádku jako (x1, hodnota, text).
 
@@ -86,7 +89,7 @@ def cisla(l, gap):
             t = t.translate(_ZAMENA)
         if t == '-':
             if cur: out.append(cur); cur = None
-            minus = w[2]; continue
+            minus = w[2] + (6 * gap if '|' in t0 else 0); continue  # katalog 207: „|- 41“ = linka a mínus u levého okraje buňky
         if re.search(r'\d[.,]\d{1,2}\)?$', t) and not re.fullmatch(r'\d{1,3}\.\d{3}', t):
             frac = int(re.search(r'[.,](\d{1,2})\)?$', t).group(1).ljust(2, '0'))
             t = re.sub(r'(?<=\d)[.,]\d{1,2}(?=\)?$)', '', t)
@@ -95,6 +98,9 @@ def cisla(l, gap):
         if not NUMTOK.match(t) or ('.' in core and not re.fullmatch(r'\d{1,3}(\.\d{3})+', core)) or ',' in core:
             if cur: out.append(cur); cur = None
             minus = None; continue
+        # katalog 203 (příklad: „5 206|“ → „5 2061“ → 2 061): za číslem v mezeře tisíců čtyři číslice s jedničkou na konci = linka tabulky
+        # přečtená jako 1; číslo není jisté → buňka nečitelná (cteni._uriznute ji hlásí)
+        if cur and w[0] - cur[1] <= gap and linka_jako_1(cur[2], t): cur = None; minus = None; continue
         if cur and w[0] - cur[1] <= gap and re.fullmatch(r'\d{3}\)?', t.replace('.', '')) and re.fullmatch(r'\(?-?\d{1,3}(?:[ ]\d{3})*', cur[2]):
             cur = [cur[0], w[2], cur[2] + ' ' + t, frac]
         else:

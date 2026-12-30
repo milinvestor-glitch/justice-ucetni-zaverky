@@ -84,13 +84,38 @@ def slova(p):
     return pages
 
 
+def _dpi_strany(p, strana, dpi):
+    """Katalog 212 (příklad, „sken“ z iPhonu): strana 61 × 86 cm by při 300 dpi měla 73 milionů bodů a vykreslení nestihlo limit. Strana
+    výrazně větší než A3 se vykreslí tak, aby měla tolik bodů jako A4 při daném dpi (souřadnice slov tím odpovídají A4)."""
+    try: t = _run([_exe('pdfinfo'), '-f', str(strana), '-l', str(strana), p], LIMIT_PDF, 'pdfinfo').stdout.decode('latin1', 'replace')
+    except (PdfChyba, OSError): return dpi
+    m = re.search(r'size:\s*([\d.]+) x ([\d.]+)', t); d = max(map(float, m.groups())) if m else 0
+    return dpi if d <= 1260 else max(1, round(dpi * 842 / d))
+
+
 def render(p, strana, out_png, dpi=200):
     """Vykreslí stranu (1-based) do PNG pro OCR / vision."""
     base = out_png[:-4] if out_png.endswith('.png') else out_png
     tmp = base + '.tmp'
     # zápis přes dočasný soubor + přejmenování: přerušený běh nenechá napůl zapsaný obrázek, který by další běh použil
-    r = _run([_exe('pdftoppm'), '-r', str(dpi), '-png', '-singlefile', '-f', str(strana), '-l', str(strana), p, tmp],
+    r = _run([_exe('pdftoppm'), '-r', str(_dpi_strany(p, strana, dpi)), '-png', '-singlefile', '-f', str(strana), '-l', str(strana), p, tmp],
              LIMIT_RENDER, f'pdftoppm s.{strana}')
     if r.returncode != 0: raise subprocess.CalledProcessError(r.returncode, 'pdftoppm', r.stdout, r.stderr)
     os.replace(tmp + '.png', base + '.png')
     return base + '.png'
+
+
+def sken_pod_textem(p, inf):
+    """Katalog 201: strany (0-based), jejichž podklad je obrázek přes celou stranu – text na nich je přepis skenu z cizího OCR, ne vlastní text
+    výkazu. Bez pdfimages prázdná množina."""
+    try: r = _run([_exe('pdfimages'), '-list', p], LIMIT_PDF, 'pdfimages')
+    except (PdfChyba, OSError): return set()
+    out = set()
+    for l in r.stdout.decode('latin1', 'replace').splitlines()[2:]:
+        x = l.split()
+        if len(x) < 14 or x[2] != 'image' or not all(re.fullmatch(r'[\d.]+', x[i]) for i in (0, 3, 4, 12, 13)): continue
+        s, w, h, dx, dy = int(x[0]), int(x[3]), int(x[4]), float(x[12]), float(x[13])
+        if s not in inf.get('rozmery', {}) or not dx or not dy: continue
+        a, b = sorted((w / dx * 72, h / dy * 72)); c, d = sorted(inf['rozmery'][s])
+        if a >= 0.8 * c and b >= 0.8 * d: out.add(s - 1)
+    return out

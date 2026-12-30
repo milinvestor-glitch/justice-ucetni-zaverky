@@ -8,19 +8,19 @@ Všechny vracejí dict(stav='ok'|'nesedí …', cur={…}, pri={…}) nebo None 
 Validace identit je tady jen jako filtr kandidátních sloupců; finální kontrola je ve validace.py.
 """
 import os, re
-from .text import radky, cisla, LET, NUMTOK, OCR_ZAMENA
+from .text import radky, cisla, linka_jako_1, LET, NUMTOK, OCR_ZAMENA
 from .sablony import TOLERANCE, VZZ_RADKY
 
 
 def lab_vzz(t):
-    if re.search(r'trzb\w* za\w? \w*rode\w* zbo', t) and not re.search(r'vyrob|sluz|naklad|prodan', t): return 'II'
+    if re.search(r'trzb\w* z(?:a\w?)? \w*rode\w* zbo', t) and not re.search(r'vyrob|sluz|naklad|prodan', t): return 'II'
     if 'trzb' in t and re.search(r'sluz|vyrob|obk', t) and not re.search(r'dlouhodob|materi', t): return 'I'
     if 'konov' in t and 'spot' in t or re.search(r'\bv\w* konov', t): return 'A'
     if re.search(r'zmen\w* stav', t) and 'zas' in t: return 'B'
     if 'aktivac' in t: return 'C'
     if re.search(r'osobn\w* \w*naklad', t): return 'D'
-    if 'hodnot' in t and 'dlouhodob' in t and not re.search(r'trval|docas|financ', t): return 'E1'
-    if 'hodnot' in t and 'oblast' in t and 'ovozn' in t: return 'E'
+    if 'hodnot' in t and ('dlouhodob' in t or re.search(r'\bdnm\b.*\bdhm\b', t)) and not re.search(r'trval|docas|financ', t): return 'E1'
+    if 'hodnot' in t and re.search(r'oblast|cinnost', t) and 'ovozn' in t: return 'E'  # katalog 210: „v provozní činnosti“
     if re.search(r'ostatn\w* \w*ovozn\w* (?:\w )?\w*nos', t): return 'III'
     if re.search(r'ostatn\w* \w*ovozn\w* \w*naklad', t): return 'F'
     if re.search(r'ovozn\w* (?:\w )?\w*sledek', t) and 'financ' not in t: return 'P'  # OCR: „v sledek“
@@ -188,7 +188,15 @@ def lab_roz(t):
 def ident_ok(v, tol=TOLERANCE):
     """Provozní VH = I+II−A−B∓C−D−E+III−F (C s oběma znaménky)."""
     base = v['I'] + v['II'] - v['A'] - v['B'] - v['D'] - (v['E'] if v.get('E') else v.get('E1', 0)) + v['III'] - v['F']
-    return min(abs(base - v['C'] - v['P']), abs(base + v['C'] - v['P'])) <= tol
+    if min(abs(base - v['C'] - v['P']), abs(base + v['C'] - v['P'])) <= tol: return True
+    return opacna_zmena_zasob(v)
+
+
+def opacna_zmena_zasob(v):
+    """Katalog 208 (příklad: změna stavu zásob vytištěná 84 352, firma ji do součtu přičítá): provozní VH vychází PŘESNĚ jen s opačným
+    znaménkem B. Jen u velkého čísla – u malého by rozdíl 2 × B mohl být chyba čtení."""
+    base = v['I'] + v['II'] - v['A'] - v['D'] - (v['E'] if v.get('E') else v.get('E1', 0)) + v['III'] - v['F'] - v['P']
+    return abs(v.get('B') or 0) >= 100 and any(base + v['B'] - s * v['C'] == 0 != base - v['B'] - s * v['C'] for s in (1, -1))
 
 
 PRAH_NULY = 10
@@ -268,6 +276,7 @@ def _uriznute(l, gap):
         ta, tb = a[3].strip(), b[3].strip()
         if (re.fullmatch(r'\(?[-–−+]?\d{1,3}', ta) and b[0] - a[2] <= gap and re.fullmatch(r'\d{1,2}[^\w\s)|\]]|\d[^\w\s)|\]]\d', tb)):
             out.append(a[2])
+        if b[0] - a[2] <= gap and linka_jako_1(ta, tb.strip('|[]!')): out.append(b[2])  # katalog 203
     return out
 
 
@@ -719,6 +728,14 @@ def _read_roz(L, gap, dy, xmin, _znovu=True, pokr=(), bez_cisel=False):
     if len(pv) >= 2 and len(av) >= 2 and pvals[-2] == av[-2] and pvals[-1] == av[-1] and abs(pvals[-2]) >= 2:
         r = vysledek(len(pv) - 2, len(pv) - 1, 'popisky')
         if abs(pvals[-2]) >= 10 or soucet_ok(r): return r
+    # katalog 206 (příklad: aktiva 92 832, pasiva 92 833, minulé období shodné): zaokrouhlení ve výkazu. Jen když každá strana přesně
+    # sedí na své vlastní složky: B + C + D = aktiva a VK + cizí zdroje + časové rozlišení = pasiva
+    if len(pv) >= 2 and len(av) >= 2 and pvals[-1] == av[-1] and abs(pvals[-2] - av[-2]) == 1 and pvals[-2] >= 1000:
+        r = vysledek(len(pv) - 2, len(pv) - 1, 'popisky (aktiva a pasiva se ve výkazu liší o 1)')
+        c = r.get('cur') or {}; h = (r.get('navic') or {}).get('cur') or {}
+        if r['stav'] == 'ok' and 'VK' in c and 'CIZ' in c and c['VK'] + c['CIZ'] + h.get('CAS_ROZL_P', 0) == pvals[-2] \
+                and 'B_STALA' in h and 'C_OBEZNA' in h and sum(h.get(k, 0) for k in ('A_POHL_ZK', 'B_STALA', 'C_OBEZNA', 'D_CAS_ROZL')) == av[-2]:
+            c['AKT'] = av[-2]; r['zaokrouhleni'] = True; return r
     # katalog 158 (příklad: aktiva 1 = pasiva 1, VK −6 050, cizí zdroje 6 051): částka 1 tis. sama může být číslo řádku nebo
     # sloupce → jen když ji přesně dává součet dvou velkých čísel
     if len(pv) >= 2 and len(av) >= 2 and pvals[-2] == av[-2] and pvals[-1] == av[-1] and abs(pvals[-2]) == 1:

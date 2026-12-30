@@ -107,6 +107,8 @@ JINAK = {
     ('UA', 71): ('Peněžní prostředky součet',), ('UA', 72): ('Peníze', 'Peněžní prostředky v pokladně součet'), ('UA', 73): ('Účty v bankách',),
     ('UD', 19): ('Nerozdělený zisk minulých let',), ('UD', 23): ('Rozhodnuto o zálohách na výplatu podílu na zisku',
                                                                 'Rozhodnuto o zálohové výplatě podílu na zisku'),
-    ('UD', 7): ('Kapitálové fondy a ážio',), ('UD', 56): ('Závazky – ostatní',), ('UD', 42): ('Závazky ostatní',),
+    ('UB', 2): ('Tržby z prodeje zboží',), ('UB', 14): ('Úpravy hodnot v provozní činnosti',), ('UB', 15): ('Úpravy hodnot DNM a DHM',),  # katalog 210
+    ('UB', 16): ('Úpravy hodnot DNM a DHM – trvalé', 'Úpravy hodnot – trvalé'), ('UB', 17): ('Úpravy hodnot DNM a DHM – dočasné', 'Úpravy hodnot – dočasné'),
+    ('UB', 21): ('Tržby z prodeje dlouhodobého majetku',), ('UD', 7): ('Kapitálové fondy a ážio',), ('UD', 56): ('Závazky – ostatní',), ('UD', 42): ('Závazky ostatní',),
     ('UB', 26): ('Zůstatková cena prodaného materiálu',), ('UB', 50): ('Daň z příjmů celkem',),
 }
