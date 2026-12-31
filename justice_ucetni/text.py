@@ -77,7 +77,7 @@ def cisla(l, gap):
                 if ws[j].endswith(']'):
                     ws[i] = '(' + ws[i][1:]; ws[j] = ws[j][:-1] + ')'; break
     for w, t0 in zip(l['w'], ws):
-        frac = 0
+        frac = 0; des = False
         t = t0.replace('−', '-').replace('–', '-').lstrip('+')
         # katalog 119: svislá čára MEZI číslicemi („12|345“, IČO v rámečcích „0|5|7|9“) = hranice buněk, ne číslice 1 →
         # token se nečte jako číslo (dřív „12|345“ → 121345)
@@ -91,6 +91,7 @@ def cisla(l, gap):
             if cur: out.append(cur); cur = None
             minus = w[2] + (6 * gap if '|' in t0 else 0); continue  # katalog 207: „|- 41“ = linka a mínus u levého okraje buňky
         if re.search(r'\d[.,]\d{1,2}\)?$', t) and not re.fullmatch(r'\d{1,3}\.\d{3}', t):
+            des = bool(re.search(r'[.,]\d\d\)?$', t))
             frac = int(re.search(r'[.,](\d{1,2})\)?$', t).group(1).ljust(2, '0'))
             t = re.sub(r'(?<=\d)[.,]\d{1,2}(?=\)?$)', '', t)
         t = re.sub(r'(?<=\d{3})[.,](?=\)?$)', '', t)
@@ -102,15 +103,18 @@ def cisla(l, gap):
         # přečtená jako 1; číslo není jisté → buňka nečitelná (cteni._uriznute ji hlásí)
         if cur and w[0] - cur[1] <= gap and linka_jako_1(cur[2], t): cur = None; minus = None; continue
         if cur and w[0] - cur[1] <= gap and re.fullmatch(r'\d{3}\)?', t.replace('.', '')) and re.fullmatch(r'\(?-?\d{1,3}(?:[ ]\d{3})*', cur[2]):
-            cur = [cur[0], w[2], cur[2] + ' ' + t, frac]
+            cur = [cur[0], w[2], cur[2] + ' ' + t, frac, des]
+        # katalog 238: „4718 158.00“ = 4 718 158,00; OCR slilo miliony s tisíci, haléře má jen poslední část
+        elif cur and des and not cur[4] and w[0] - cur[1] <= gap and re.fullmatch(r'\d{3}\)?', t) and re.fullmatch(r'\(?-?[1-9]\d{3,5}', cur[2]):
+            cur = [cur[0], w[2], cur[2] + ' ' + t, frac, des]
         else:
             if cur: out.append(cur)
             if minus is not None and w[0] - minus <= gap * 2 and not t.startswith('-'): t = '-' + t
-            cur = [w[0], w[2], t, frac]
+            cur = [w[0], w[2], t, frac, des]
         minus = None
     if cur: out.append(cur)
     res = []
-    for x0, x1, t, frac in out:
+    for x0, x1, t, frac, _ in out:
         if re.fullmatch(r'\(?0\d{1,2}\)?', t): continue
         neg = t.startswith('(') or t.startswith('-')
         d = re.sub(r'[^\d]', '', t)
@@ -153,7 +157,13 @@ def skore_kvality(ws):
     if slov < 0.08: s -= 0.35; duvody.append(f'málo slov výkazu ({slov:.0%})')
     if diakr < 0.05 and len(alfa) > 30: s -= 0.25; duvody.append('chybí diakritika')
     if pmix > 0.03: s -= min(0.5, pmix * 6); duvody.append(f'zkomolené tokeny {pmix:.1%}')
+    # katalog 244 (příklad): textová vrstva ze skeneru má popisky výsledovky, ale ani čísla řádků, ani částky → číst z obrázku
+    pul = 0.5 * max(w[2] for w in ws); hlava = 0.25 * max(w[1] for w in ws)
+    if sum(1 for w in ws if w[0] > pul and w[1] > hlava and re.fullmatch(r'[-+(]?\d[\d.,]*\)?', w[3])) < 3:
+        t = ND(' '.join(toks)); r = sum(bool(re.search(x, t)) for x in _RADKY_VZZ)
+        if r >= 6: s -= 0.5; duvody.append('řádky výsledovky bez čísel')
     return round(max(0.0, s), 2), duvody
 
 
+_RADKY_VZZ = [r'z prodeje vyrobku', r'za prodej zbozi', r'prodane zbozi', r'zasob vlastni cinnosti', r'na soc\W', r'hodnot v provozni', r'jine provozni', r'prodan\w+ materialu?', r'a poplatky', r'materialu a energie', r'mzdove naklady']
 PRAH_KVALITY = 0.6  # pod prahem se textové vrstvě nevěří → OCR/vision

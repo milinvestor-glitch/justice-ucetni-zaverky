@@ -32,7 +32,7 @@ def ocr_zdroje(rezim, cache, log=print):
         if len(chybi) == 2 and not os.environ.get('JU_BEZ_TESSERACTU'): raise RuntimeError(msg)
         log('VAROVÁNÍ: ' + msg)
     # fast → best → RapidOCR (PP-OCRv5) jen na obrázkové strany, kde Tesseract neprošel
-    z = [x for x in (*t, _ocr.RapidOcr(cache, model_dir=os.environ.get('JU_RAPID_MODELY'))) if x.dostupny()]
+    z = [x for x in (*t, _ocr.RapidOcr(cache, model_dir=os.environ.get('JU_RAPID_MODELY')), _ocr.TesseractBezBarvy(cache)) if x.dostupny()]
     return z or None
 
 

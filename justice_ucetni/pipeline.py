@@ -259,6 +259,9 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
     if tr.get('stav_souboru') != 'ok': return out, info
     rok = pod['rok']; pozn_rok = []
     roky = tr.get('roky_vykazu') or []
+    # katalog 223 (výroční zpráva 2024, graf „k 31. 12. 2016“ na jiné straně): den vytištěný přímo na stranách přečtených výkazů má přednost
+    vl = {y for x in (r['vzz'], r['rozv']) if x and x.get('stav') == 'ok' for y in _roky_stran(tr, x.get('strana'))}
+    if not usek and vl == {rok}: roky = [rok]
     # katalog 128: rok výkazu = rok konce účetního období (jako u XML), je-li uvedený ve výkazu nebo v popisu podání
     od, konec = (None, None) if usek else (tr.get('obdobi_vykazu') or (None, None))
     kp = None if usek else obdobi.z_popisu(pod.get('popis'))
@@ -447,7 +450,7 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                 if len(nz) >= 3 and not jine_podr and all(isinstance(cur_.get(k), int) and cur_[k] == v for k, v in nz.items()):  # přesně (katalog 177)
                     out[-1]['kopie'] = True; out[-1]['jistota'] = {k: 'nizka' for k in jist}
                     out[-1]['poznamky'].append('minulé = běžné (možná kopie běžného sloupce) – nepoužije se jako oprava vlastního výkazu roku')
-            _cislo_sousedniho_radku(out[-1]); _prazdne_s_duvodem(out[-1]); vydano = True
+            _dvoji_casove_rozliseni(out[-1]); _odporuje_podradkum(out[-1]); _cislo_sousedniho_radku(out[-1]); _prazdne_s_duvodem(out[-1]); vydano = True
         if not vydano: info['duvody'].setdefault(vyk, 'nepřečteno – výkaz přečten, ale neprošel validací')
     return out, info
 
@@ -544,6 +547,39 @@ def _cislo_sousedniho_radku(c):
                     k, v = R[p, q]; c['hodnoty'].pop(k, None); c['jistota'].pop(k, None); podr.pop(k, None); (c.get('vzorce') or {}).pop(k, None)
                     nepr[k] = (f'{p}.{q}', f'stejné číslo stojí i v řádku {jiny} a součet s oběma nevychází', v)
                 break
+
+
+def _dvoji_casove_rozliseni(c):
+    """Katalog 228 (dvě pekárny 2022, 2023): časové rozlišení pasiv má v tiskopisu dvě místa se stejnými popisky (C.III. uvnitř závazků a D.),
+    vyplněné je jedno. Stejné číslo v obou: rozhodne součet pasiv, druhé místo se vyprázdní."""
+    if c['vykaz'] != 'ROZ' or c['zdroj'] == 'XML': return
+    X = {_rad(ra): (k, v) for ra, (k, v, _) in _radky_vykazu(c).items()}; h = lambda n: X['P', n][1] if ('P', n) in X else None
+    if not h(64) or h(64) != h(67) or None in (h(1), h(2), h(24)): return
+    uvnitr = h(2) + h(24) == h(1); vedle = h(2) + h(24) + h(64) == h(1)
+    for n in ((64, 65, 66) if uvnitr else (67, 68, 69) if vedle else ()):
+        if ('P', n) in X:
+            k = X['P', n][0]; c['hodnoty'].pop(k, None); c['jistota'].pop(k, None); c['podrobne'].pop(k, None); (c.get('vzorce') or {}).pop(k, None)
+
+
+def _odporuje_podradkum(c):
+    """Katalog 229: číslo z OCR, kterému odporují jeho podřádky, se nevydá.
+    - E.1 (741 místo 7 411) provozní VH nehlídá, počítá s E.; když E = E.1 + E.2 + E.3 nevyjde a podřádky zůstaly neověřené, není jisté.
+    - Číslo o 2 jiné, než dávají jeho podřádky I nadřazený součet (79 338 místo 79 336), prošlo jen tolerancí; oba součty říkají totéž."""
+    if c['zdroj'] == 'XML': return
+    X = {_rad(ra): (k, v) for ra, (k, v, _) in _radky_vykazu(c).items()}; N = {_rad(x[0]): x[2] for x in c.get('neprectene', {}).values()}
+    if c['vykaz'] == 'VZZ' and {('VZZ', 14), ('VZZ', 15)} <= set(X) and ('VZZ', 16) in N and (('VZZ', 18) in N or ('VZZ', 19) in N) \
+            and N['VZZ', 16] not in (None, X['VZZ', 15][1]) and abs(X['VZZ', 14][1] - X['VZZ', 15][1]) > TOLERANCE:
+        _nevydej(c, X['VZZ', 15][0], 'součet s podřádky nesedí'); X.pop(('VZZ', 15))
+    for t in (('UA', 'UD') if c['vykaz'] == 'ROZ' else ('UB',)):
+        p = _TAG_PREF[t]; h = lambda n: X[p, n][1] if (p, n) in X else 0
+        for r, sl in rozpad.STROM[t]:
+            if (p, r) not in X or not all((p, n) in X for n in sl if (p, n) in N or h(n)) or sum(bool(h(n)) for n in sl) < 2: continue
+            d = sum(z * h(n) for n, z in sl.items()) - h(r)
+            if abs(d) != 2: continue
+            for s, sn in rozpad.STROM[t]:
+                if r not in sn or (p, s) not in X or any((p, n) in N for n in sn): continue
+                e = h(s) - sum(z * h(n) for n, z in sn.items()); e2 = e + 2 * h(8) if (t, s) == ('UB', 30) else e
+                if sn[r] * d in (e, e2): _nevydej(c, X[p, r][0], 'liší se o 2 od součtu podřádků i od nadřazeného součtu'); X.pop((p, r)); break
 
 
 def _nevydej(c, k, duv):
@@ -1040,7 +1076,7 @@ def _posun_sloupce(K):
                 break
 
 
-def _chybny_rok(K):
+def _chybny_rok(K, docs=()):
     """Katalog 169 (příklad): dvě podání za týž rok r a minulý sloupec podání A = běžný sloupec podání B → A je ve skutečnosti rok r+1
     (chybně nadepsané), nebo je B rok r−1. Rozhodne až jiný dokument; bez důkazu se výkaz roku r nevydá.
     Opravná závěrka (minulé sloupce obou podání stejné) a firma beze změny mezi roky (běžné A = běžné B) se nemění.
@@ -1071,6 +1107,9 @@ def _chybny_rok(K):
             pro_b = ma(r - 1, mb) or ma(r + 1, h(a)) or ma(r, h(b), 'minule')
             # A je opravdu rok r: r−1 má čísla B, nebo t+1 uvádí jako minulé období čísla A
             pro_a = ma(r - 1, h(b)) or ma(r, h(a), 'minule')
+            if not pro_a and not pro_b:  # katalog 235: Sbírka vede obě podání pod dvěma po sobě jdoucími roky ve stejném pořadí jako jejich čísla
+                pa, pb = (next((d.get('rok_podani') for d in docs if d and d['soubor'] == x['soubor']), None) for x in (a, b))
+                pro_b, pro_a = (pa, pb) == (r + 1, r), (pa, pb) == (r, r - 1)
             if pro_b and not pro_a: posun[(a['soubor'], r)] = (1, b['soubor'])
             elif pro_a and not pro_b: posun[(b['soubor'], r)] = (-1, a['soubor'])
             else: nejiste[(r, a['vykaz'], a['entita'])] = (f'nepřečteno – dvě podání nadepsaná rokem {r} na sebe navazují (minulé období {a["soubor"]} = běžné období '
@@ -1224,6 +1263,7 @@ def _rozhodni_halere(K, docs):
     sporne = {c['soubor'] for c in K if ROZPOR_HALERE in c['kontroly']}
     podr = lambda c, k: (c.get('podrobne') or {}).get(k, (None,))[0]
     zk = lambda c: c['hodnoty'].get('ZK', (None,))[0] or podr(c, 'ZK') or podr(c, 'UD4')
+    vh = lambda c: (_radky_vykazu(c).get('P.22' if c['vykaz'] == 'ROZ' else 'VZZ.55') or (None, None))[1]
     vlastni = lambda s: [c for c in K if c['soubor'] == s and ROZPOR_HALERE in c['kontroly']]
 
     def dukazy(s):
@@ -1238,6 +1278,10 @@ def _rozhodni_halere(K, docs):
                 elif c['vykaz'] == d['vykaz'] == 'ROZ' and abs(d['rok'] - c['rok']) <= 2:  # příklad: 249,00 a 2020 v XML 229; celá bilance pod 1 000 Kč by v tis. byla nula
                     v, r = _klic_soucet(c), _klic_soucet(d)
                     if v and r and 100 <= v < 1000 and 0.5 <= v / r <= 2: hlasy['tis'] = d['soubor']
+                if d['rok'] == c['rok'] and {c['vykaz'], d['vykaz']} == {'ROZ', 'VZZ'} and c['druh'].endswith('bezne') and d['druh'].endswith('bezne'):
+                    v, r = vh(c), vh(d)  # katalog 236: výsledovka 889,98 a VH 890 v rozvaze téhož roku, u které jednotky sporné nejsou
+                    if v and r and abs(r) >= 10 and v == r: hlasy['tis'] = d['soubor']
+                    elif v and r and abs(r) >= 10 and round(v / 1000) == r: hlasy['kc'] = d['soubor']
                 if c['vykaz'] == d['vykaz'] == 'ROZ' and zk(c) and zk(d):
                     v, r = zk(c), zk(d)
                     if v == r and v < 10000: hlasy['tis'] = d['soubor']
@@ -1435,7 +1479,7 @@ def zpracuj_firmu(ico, podani, ocr=None, koren='', vsechna=()):
     bez_jednotek = {(c['rok'], c['vykaz']): c['soubor'] for c in K0 if c['entita'] == 'jednotlivá' and c['druh'].endswith('minule') and not any(c is x for x in K)}
     _oprav_jednotky(K)
     for c in K: _dopocti(c); _kontrola_aktiv(c)
-    chybny_rok, nejisty_rok = _chybny_rok(K)
+    chybny_rok, nejisty_rok = _chybny_rok(K, docs)
     # výběr jednoho kandidáta na (rok, výkaz, entita)
     skup = defaultdict(list)
     for c in K: skup[(c['rok'], c['vykaz'], c['entita'])].append(c)

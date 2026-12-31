@@ -201,6 +201,7 @@ class TesseractOcr:
     Cache: <cache>/<sha1 PDF>/p-<n>.tess.tsv (zmrazený vstup testů). jen_cache=True → nic nespouští.
     """
     nazev = 'tesseract'
+    pripona = ''  # rozliší cache a obrázek varianty
 
     def __init__(self, cache_dir, dpi=300, psm=4, jen_cache=False, model='best'):  # psm 4: na skenech výkazů výrazně lepší než 6 (2026-12-22)
         self.cache, self.dpi, self.psm, self.jen_cache, self.model = cache_dir, dpi, psm, jen_cache, model
@@ -266,6 +267,10 @@ class TesseractOcr:
             src = os.path.join(d, f'p-{strana}.t{self.dpi}.r{uhel}.png')
             # OSD „Rotate: X“ = o kolik stupňů otočit po směru hodin; PIL rotate je proti směru
             Image.open(png).rotate(-uhel, expand=True).save(src)
+        src = self._uprav(src)
+        if src is None:  # varianta pro tuto stranu nic nepřináší
+            with open(out, 'w', encoding='utf-8') as fh: fh.write(f'#rotace\t{uhel}\t{jist}')
+            return
         r = self._spust(src, '-l', 'ces', '--psm', str(self.psm), '-c', 'tessedit_create_tsv=1')  # konfigurace 'tsv' je mimo vlastní tessdata
         f = 200.0 / self.dpi
         rows = [f'#rotace\t{uhel}\t{jist}']
@@ -280,6 +285,8 @@ class TesseractOcr:
         with open(out + '.tmp', 'w', encoding='utf-8') as fh: fh.write('\n'.join(rows))
         os.replace(out + '.tmp', out)  # atomicky: přerušení nenechá poloviční cache
 
+    def _uprav(self, png): return png
+
     def davka(self, pdf_cesta, strany):
         for s_ in strany: self(pdf_cesta, s_)
 
@@ -287,7 +294,7 @@ class TesseractOcr:
         # dpi je součástí klíče: jiné dpi = jiné souřadnice; 300 dpi bez přípony
         # (stávající zmrazená cache testů vznikla při 300 dpi)
         return os.path.join(d, f'p-{strana}.tess{self.psm}{"" if self.model == "best" else "f"}'
-                               f'{"" if self.dpi == 300 else f".d{self.dpi}"}.tsv')
+                               f'{self.pripona}{"" if self.dpi == 300 else f".d{self.dpi}"}.tsv')
 
     def __call__(self, pdf_cesta, strana):
         if not self.jen_cache and not self.dostupny(): return None
@@ -306,6 +313,26 @@ class TesseractOcr:
             if l.startswith('#') or len(a) < 4: continue
             ws.append((float(a[0]), float(a[1]), float(a[2]), a[3]))
         return ws
+
+
+class TesseractBezBarvy(TesseractOcr):
+    """Katalog 224: tiskopis s barevně podloženými řádky (růžová, žlutá, zelená) se skenuje s barevným rastrem a OCR z podložených řádků nevrátí
+    popisky. Nejsvětlejší ze tří barevných složek podklad vybělí, černý tisk zůstane. Poslední zdroj, jen strany s barevnou plochou ≥ 4 %."""
+    jen_obrazove = True
+    pripona = 'b'
+
+    def __init__(self, cache_dir, **kw):
+        super().__init__(cache_dir, **kw); self.nazev = 'tesseract bez barevného podkladu'
+
+    def _uprav(self, png):
+        from PIL import Image, ImageChops
+        im = Image.open(png).convert('RGB')
+        r, g, b = im.resize((im.width // 8, im.height // 8), Image.BOX).split()  # průměr 8 × 8 bodů: rastr splyne v barvu
+        mx = ImageChops.lighter(ImageChops.lighter(r, g), b); mn = ImageChops.darker(ImageChops.darker(r, g), b)
+        if sum(ImageChops.subtract(mx, mn).histogram()[25:]) < 0.04 * mx.width * mx.height: return None
+        r, g, b = im.split(); out = png[:-4] + '.bezbarvy.png'
+        ImageChops.lighter(ImageChops.lighter(r, g), b).save(out)
+        return out
 
 
 class RapidOcr:

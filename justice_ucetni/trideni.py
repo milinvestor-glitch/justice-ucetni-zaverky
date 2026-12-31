@@ -38,6 +38,16 @@ DOKUMENT = [
 DATUM = re.compile(r'(?:(?<!sestaveno )(?<!sestavena )\bk|\bke\s+dni|\bke\s+dni:|rozvahovy\s+den)\s*:?\s*(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})')
 
 
+_MESICE = {t: i + 1 for i, x in enumerate(('ledna lednu', 'unora unoru', 'brezna breznu', 'dubna dubnu', 'kvetna kvetnu', 'cervna cervnu', 'cervence cervenci',
+                                          'srpna srpnu', 'zari', 'rijna rijnu', 'listopadu', 'prosince prosinci')) for t in x.split()}
+_SLOVY = re.compile(r'(\d{1,2})\s*\.\s*(' + '|'.join(sorted(_MESICE, key=len, reverse=True)) + r')\s+(20\d\d)(?!\d)')
+
+
+def datum_cislem(t):
+    """Katalog 223: „ke dni 31. prosince 2024“ → „ke dni 31.12.2024“ (t bez diakritiky, malými písmeny)."""
+    return _SLOVY.sub(lambda m: f'{m.group(1)}.{_MESICE[m.group(2)]}.{m.group(3)}', t)
+
+
 def _jednotky_vykazu(st):
     c = Counter(s['jednotky'] for s in st if s['jednotky'] and (s['vzz'] >= 2 or s['rozv'] >= 2))
     return c.most_common(1)[0][0] if c else None
@@ -59,7 +69,7 @@ def roztrid_strany(pages):
         vrstva = 'prazdna' if not ws else ('obraz' if len(ws) < 15 else 'text')
         out.append(dict(strana=i + 1, vrstva=vrstva, slov=len(ws), kvalita=s, kvalita_duvody=duv,
                         vzz=_skore(t, VZZ_ZN), rozv=_skore(t, ROZ_ZN), jednotky=z_hlavicky(ws) or z_desetinnych(ws),
-                        data=sorted({(int(c), int(b), int(a)) for a, b, c in DATUM.findall(t)})))
+                        data=sorted({(int(c), int(b), int(a)) for a, b, c in DATUM.findall(datum_cislem(t))})))
     return out
 
 

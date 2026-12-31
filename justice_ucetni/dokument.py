@@ -8,7 +8,7 @@ Vision (haiku/sonnet) není součástí balíčku – řídí ho SKILL podle sta
 import re
 from . import pdf as _pdf
 from .text import radky, cisla, narovnej, PARAM_TEXT, PARAM_OCR, PRAH_KVALITY, ND, skore_kvality
-from .cteni import lab_vzz, lab_roz, read_vzz, read_vzz_rowno, read_vzz_vyplnene, read_roz, read_roz_rowno, lab_roz_plus, skoro_nuly, nenulove_radky
+from .cteni import lab_vzz, lab_roz, read_vzz, read_vzz_rowno, read_vzz_vyplnene, read_vzz_bez_cisel, read_roz, read_roz_rowno, lab_roz_plus, skoro_nuly, nenulove_radky, sloz_vzz, srovnej_sloupce
 from .zaver_vzz import cti_zaver
 from .trideni import roztrid, SABL, DATUM as DATUM_KE
 from .jednotky import z_hlavicky, z_desetinnych, FAKTOR
@@ -54,6 +54,9 @@ def _cti_vzz(pages, PP):
             xm2 = 0.4 * max(w[2] for w in pages[j]) if nxt else 0
             L2 = [dict(l, xmin=xmin, gap=gap) for l in L] + [dict(l, y=l['y'] + 1e5, xmin=xm2, gap=PP[j][1]) for l in nxt]  # výkaz přes dvě strany
             r = read_vzz(L2, gap, dy, xmin)
+            if r and r.get('stav') == 'nesedí identita' and nxt and PP[i] == PP[j]:  # katalog 222
+                ps = srovnej_sloupce(L2[:len(L)], L2[len(L):], gap, dy, xmin); r2 = ps and read_vzz(L2[:len(L)] + ps, gap, dy, xmin)
+                if r2 and (r2['stav'] == 'ok' or r2.get('bunky')): r = r2
             if r and (vz is None or r['stav'] == 'ok'): vz = r; strana = i + 1
     if not vz or vz.get('stav') != 'ok':
         for i, ws in enumerate(pages):
@@ -71,7 +74,14 @@ def _cti_vzz(pages, PP):
             if re.search(r'zisku a ztr', ' '.join(l['t'] for l in L)):
                 vz = read_vzz_vyplnene(L, gap, dy, 0.4 * max(w[2] for w in ws)); strana = i + 1
                 if vz: break
-    if vz is not None and vz.get('stav') == 'ok' and not vz.get('nulova') and PP[strana - 1] is PARAM_OCR and (vz.get('drobna_cisla') or skoro_nuly(vz['cur'])):
+    if vz is None or vz.get('nulova') or vz.get('stav') != 'ok':  # katalog 240
+        for i, ws in enumerate(pages):
+            if not ws or PP[i][1:] == PARAM_OCR[1:] or vicelety_prehled(ws, PP[i][0]): continue
+            tol, gap, dy = PP[i]; L = radky(ws, tol)
+            if not re.search(r'zisku a ztr', ' '.join(l['t'] for l in L)): continue
+            r = read_vzz_bez_cisel(L, gap, dy, 0.4 * max(w[2] for w in ws))
+            if r: vz = r; strana = i + 1; break
+    if vz is not None and vz.get('stav') == 'ok' and not vz.get('nulova') and PP[strana - 1][1:] == PARAM_OCR[1:] and (vz.get('drobna_cisla') or skoro_nuly(vz['cur'])):
         vz = dict(stav='nesedí – z OCR jen nuly a drobná čísla, součet nic nepotvrzuje', metoda=vz.get('metoda', ''))
     if vz is not None and (vz.get('nulova') or vz.get('bez_cisel')): _dukaz_nul(vz, pages, PP, strana - 1)
     if vz is not None: vz['strana'] = strana
@@ -154,6 +164,19 @@ def _pokracovani(pages, PP, rp):
 
 
 def _cti_roz_popisky(pages, PP):
+    """Rozvaha podle popisků; katalog 225 (pekárna 2025: tříletý přehled s řádky Pasiva a Vlastní kapitál ve zprávě před závěrkou): když
+    nevyjde, znovu bez stran před AKTIVA CELKEM, které mají jen pasiva."""
+    r = _roz_popisky(pages, PP)
+    if r is None or r.get('stav') == 'ok': return r
+    lb = [{lab_roz(l['t']) for l in radky(ws, PP[i][0])} if ws else set() for i, ws in enumerate(pages)]
+    ia = next((i for i, s in enumerate(lb) if 'AKT' in s), None)
+    pred = {i for i in range(ia or 0) if 'PAS' in lb[i]}
+    if not pred or not any('PAS' in s for s in lb[ia:]): return r
+    r2 = _roz_popisky([[] if i in pred else ws for i, ws in enumerate(pages)], PP)
+    return r2 if r2 and r2.get('stav') == 'ok' else r
+
+
+def _roz_popisky(pages, PP):
     rp = [i for i, ws in enumerate(pages) if ws and not vicelety_prehled(ws, PP[i][0]) and any(lab_roz(l['t']) in ('AKT', 'PAS') for l in radky(ws, PP[i][0]))]
     if not rp: return None
     # katalog 205 (příklad): tabulka úprav v příloze má aktiva, pasiva i řádky výsledovky na jedné straně; není to rozvaha, když jiné strany
@@ -176,7 +199,7 @@ def _cti_roz_popisky(pages, PP):
     tol, gap, dy = PP[rp[0]]
     xmin = 0.4 * max(w[2] for w in pages[rp[0]])
     r = read_roz(L, gap, dy, xmin, pokr=_pokracovani(pages, PP, rp))
-    if r is not None and r.get('nulova_bilance') and any(PP[i] is PARAM_OCR for i in rp[:4]): r = dict(stav='nesedí – z OCR aktiva i pasiva 0, součet neověřen', metoda=r['metoda'])
+    if r is not None and r.get('nulova_bilance') and any(PP[i][1:] == PARAM_OCR[1:] for i in rp[:4]): r = dict(stav='nesedí – z OCR aktiva i pasiva 0, součet neověřen', metoda=r['metoda'])
     if r is not None: r['strana'] = ','.join(str(i + 1) for i in rp[:4])
     return r
 
@@ -314,7 +337,7 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
     # strany výsledovky i rozvahy (a strana za nimi) – u skenu banky o 107 stranách se neOCRuje celý dokument
     # (cena a čas actoru). Výkazy nalezené už v textové vrstvě se nehledají znovu.
     p1 = list(text_pages); PP1 = [PARAM_TEXT] * n; src1 = {}
-    nalez = {'vzz': None, 'rozv': None}
+    nalez = {'vzz': None, 'rozv': None}; potvrzeno = set()
     for i in range(n):
         for k in znacky(text_pages[i], PARAM_TEXT[0]):
             if nalez[k] is None: nalez[k] = i
@@ -323,7 +346,12 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
         DAVKA = 4
         for d0 in range(0, len(obr), DAVKA):
             if not cele_ocr and all(v is not None for v in nalez.values()) and max(nalez.values()) + 1 < obr[d0]:
-                vynechano = len(obr) - d0; break
+                # katalog 226 (pekárna 2023: pětiletý přehled ve zprávě na s. 8, výkaz až na s. 15): značka bez čitelné tabulky není výkaz
+                pz = zakryj(p1)
+                for k, fn in (('vzz', _cti_vzz), ('rozv', _cti_roz)):
+                    if nalez[k] in src1 and fn(pz, PP1) is None: nalez[k] = None
+                    else: potvrzeno.add(k)
+                if len(potvrzeno) == 2: vynechano = len(obr) - d0; break
             chunk = obr[d0:d0 + DAVKA]
             z0 = zdroje[0]
             if hasattr(z0, 'davka'):
@@ -357,6 +385,7 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
         r = fn(p1, PP1); zdroj = zdroj1; pages_u = p1
         nazev_ocr = ', '.join(sorted({getattr(zdroje[z], 'nazev', '?') for z in src1.values()}))
         strana_nizka = r is not None and any(int(x) - 1 in nizka for x in str(r.get('strana') or '').split(',') if x)
+        bunky = [(r or {}).get('bunky')]; strana_b = (r or {}).get('strana')
         # „jen pasiva“ (katalog 100) není konečný výsledek: další OCR může přečíst i aktiva (příklad: RapidOCR)
         if (r is None or r.get('stav') != 'ok' or r.get('jen_pasiva') or strana_nizka) and zdroje:
             for zi in range(len(zdroje)):
@@ -369,9 +398,27 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
                 if not any(i in kz and o(zi, i) for i in range(n)): continue
                 PP2 = [PARAM_OCR if (i in kz and o(zi, i)) or i in src1 else PARAM_TEXT for i in range(n)]
                 r2 = fn(p2, PP2)
+                if co == 'vzz' and r2 and r2.get('bunky') and strana_b in (None, r2.get('strana')):
+                    strana_b = r2['strana']; bunky.append(r2['bunky'])
+                    if r is None or r.get('stav') != 'ok':  # katalog 221
+                        s2 = r2.get('stav') != 'ok' and sloz_vzz(bunky)
+                        if s2: r2 = dict(s2, strana=strana_b)
                 if r2 is not None and r2.get('stav') == 'ok' and (r2.get('jen_pasiva') is None or r is None or r.get('stav') != 'ok'):
                     r = r2; zdroj = 'ocr'; pages_u = p2; nazev_ocr = getattr(zdroje[zi], 'nazev', '?')
                     if not r2.get('jen_pasiva'): break
+        if (r is None or r.get('stav') != 'ok') and zdroje:
+            # katalog 227: hustý tiskopis (řádky po 15 bodech → dva řádky slité v jeden) nebo popisek a číslo s jinou výškou písma (jeden řádek
+            # rozpůlený) → stejná slova znovu, jen řádky se skládají s menší / větší tolerancí
+            for zi, tol in ((zi, t) for t in TOLERANCE_ZNOVU for zi in range(len(zdroje))):
+                p2 = zakryj([cache.get((zi, i)) or p1[i] for i in range(n)])
+                je = [bool(cache.get((zi, i))) or i in src1 for i in range(n)]
+                if not any(cache.get((zi, i)) for i in range(n)): continue
+                PP2 = [(tol, *PARAM_OCR[1:]) if j else PARAM_TEXT for j in je]; r2 = fn(p2, PP2)
+                if co == 'vzz' and r2 and r2.get('bunky') and strana_b in (None, r2.get('strana')):
+                    strana_b = r2['strana']; bunky.append(r2['bunky']); s2 = sloz_vzz(bunky)
+                    if s2: r2 = dict(s2, strana=strana_b)
+                if r2 and r2.get('stav') == 'ok' and not r2.get('jen_pasiva'):
+                    r = r2; zdroj = 'ocr'; pages_u = p2; nazev_ocr = getattr(zdroje[zi], 'nazev', '?'); break
         if co == 'rozv' and zdroje and (_aktiva_nesedi(r) or _aktiva_chybi(r, sken)):  # katalog 164: čtení z OCR, kde A. až D. nedají aktiva celkem → další OCR, pokud je přečte celá
             for zi in range(len(zdroje)):
                 kz = [int(x) - 1 for x in str(r.get('strana') or '').split(',') if x]; kz = sorted({*kz, *(i for i in range(min(kz), max(kz)) if i in sken)}); kz = [i for i in kz if i in obr or i in nizka or i in src1 or i in sken]
@@ -399,7 +446,10 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
             if zdroj != 'ocr' and any(int(x) - 1 in sken for x in str(r.get('strana') or '').split(',') if x): r['text_ze_skenu'] = True
             r['kvalita_textu_nizka'] = bool(strana_nizka and zdroj != 'ocr')
             r['jednotky'], r['jednotky_zdroj'] = _jednotky(pages_u, r.get('strana'), tr)
-            if r['jednotky'] == 'tis' and _s_halerem(r, pages_u): r['jednotky_halere'] = True  # katalog 179
+            if r['jednotky'] == 'tis' and _s_halerem(r, pages_u):
+                # katalog 239: tisíce hlavička neuvádí, jen se předpokládaly („(Nezaokrouhlené)“), a čísla mají haléře → Kč. Malá čísla zůstanou sporná
+                if r['jednotky_zdroj'] == 'předpoklad tis. Kč' and max(abs(x) for x in r['cur'].values() if isinstance(x, int)) >= 100000: r['jednotky'] = 'kc'; r['jednotky_zdroj'] = 'haléře, hlavička jednotky neuvádí'
+                else: r['jednotky_halere'] = True  # katalog 179
             if co == 'rozv' and r.get('stav') == 'ok' and str(r.get('strana') or ''):  # katalog 184
                 j = max(int(x) for x in str(r['strana']).split(',') if x)
                 if j < n and j in obr and (0, j) not in cache and not KONEC_PASIV.search(ND(' '.join(w[3] for w in pages_u[j - 1]))):
@@ -473,6 +523,7 @@ def cti(cesta, ocr=None, cele_ocr=False, strany=None, ico=None):
     return dict(trideni=tr, vzz=res['vzz'], rozv=res['rozv'], _strany=p1)
 
 
+TOLERANCE_ZNOVU = (24, 10)
 VYKAZ_IFRS = re.compile(r'vykaz\w*\s+o\s+financni\s+(?:pozici|situaci)')
 KONEC_PASIV = re.compile(r'casove\s+rozlis\w*\s+pasiv|v[yý]daje\s+pristich|vynosy\s+pristich')
 
@@ -543,7 +594,7 @@ def _podrobne(co, r, pages, PP, zdroje, o, cache, cizi, sken=()):
         pz = {i: (cache.get((zi, i)) if drahy else o(zi, i)) for i in ix if (PP[i] is not PARAM_TEXT or i in sken) and i not in cizi}
         if not any(pz.values()) or all(not ws or ws is pages[i] for i, ws in pz.items()): continue
         r['podrobne'].append(rozpad.precti(vyk, [(pz.get(i) or pages[i], PARAM_OCR if pz.get(i) else PP[i]) for i in ix], zn))
-    ri = next((k for k, z in enumerate(zdroje) if getattr(z, 'jen_obrazove', False)), None)
+    ri = next((k for k, z in enumerate(zdroje) if getattr(z, 'jen_obrazove', False) and not getattr(z, 'pripona', '')), None)
     for per in ('cur', 'pri'): _jednicka_z_linky(vyk, r['podrobne'], per, zn[per], lambda: [ws for i in ix if i not in cizi for ws in [cache.get((ri, i)) or o(ri, i)] if ws] if ri is not None else [])
 
 

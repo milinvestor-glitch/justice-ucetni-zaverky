@@ -78,7 +78,28 @@ Výstupem jsou `souhrn.csv` (hlavní ukazatele), `radky.csv` (všechny řádky s
 
 ## Přesnost
 
-Parser se měřil dvakrát: 27. 12. 2026 na náhodných firmách ze všech oborů a 29.–30. 12. 2026 na pekárnách. V obou případech na firmách, které předtím neviděl.
+Parser se měřil dvakrát: 27. 12. 2026 na náhodných firmách ze všech oborů a 29.–31. 12. 2026 na pekárnách. V obou případech na firmách, které předtím neviděl.
+
+### Test na dalších 137 pekárnách (31. 12. 2026)
+
+Nejnovější měření. Firmy, které podaly aspoň jednu závěrku za roky 2019–2025, u každé jeden náhodně vybraný rok. Podle těchto firem se před měřením nic neopravovalo.
+
+| | nenulových hodnot | špatně přečteno | nevydáno |
+|---|---|---|---|
+| 55 firem, srovnání s XML | 1 116 | 0 | 55 (4,9 %) |
+| 82 firem jen s PDF, srovnání s předem uloženým opisem | 2 172 | 0 | 148 (6,8 %) |
+| **celkem 137 firem** | **3 288** | **0** | **203 (6,2 %)** |
+
+- Dvě hodnoty se od opisu liší o 1 tisíc Kč kvůli zaokrouhlení přesné poloviny. Jedna neshoda byla překlep v opisu, součty ve výkazu potvrdily číslo parseru a opis se opravil.
+- Opis z PDF dělal jazykový model a člověk ho nekontroloval.
+- Měřila se verze těsně před touto. Po měření přibylo pět oprav, zčásti podle týchž firem. S nimi je nevydáno 132 hodnot (4,0 %) a špatná žádná, to už ale není nezávislý výsledek.
+
+**Předchozí zveřejněná verze (30. 12. 2026) měla dvě vážné chyby.** Našly se na jiných 54 pekárnách, které podaly jen PDF, u dvou z nich:
+
+- Výkaz „v celých korunách“ (i „zaokrouhleno na celé koruny“) vydala jako tisíce, tedy čísla tisíckrát větší.
+- Na druhé straně jedné rozvahy vzala sloupec minulého roku.
+
+Obě jsou opravené. **Pokud máš výstupy z dřívější verze, spusť je znovu,** hlavně u malých firem, které podávají jen PDF.
 
 ### Test na pekárnách (30. 12. 2026)
 
@@ -102,7 +123,6 @@ Slabiny testu:
 
 - Srovnávací hodnoty z PDF četl jazykový model z obrázků stran dřív, než na firmách běžel parser. Hlavní hodnoty potom prošel člověk, podrobné řádky ne.
 - Firmy, které podávají i XML, mívají čitelnější PDF. Druhý sloupec je proto nejspíš o něco lepší než běžný stav.
-- U dalších 57 pekáren, které podaly jen PDF, se správnost neměřila. U 4 z nich parser nevydal nic.
 - Všechno jsou pekárny, u jiných oborů může výsledek vyjít jinak.
 
 ### Test na náhodných firmách (27. 12. 2026)
@@ -111,6 +131,10 @@ Zbytek oddílu Přesnost platí pro verzi parseru `9439dcb`. Kód v této složc
 
 ### Změny od tohoto měření
 
+- Pozná výkaz v celých korunách a převede ho na tisíce.
+- Sloupec běžného a minulého roku na dalších stranách rozvahy ověří podle strany, kde je jistý.
+- Přečte malé výsledovky s několika vyplněnými řádky bez čísel řádků.
+- Když skener uložil k výsledovce text bez čísel, přečte stranu z obrázku.
 - Řádky se stejným názvem (třeba dlouhodobé a krátkodobé pohledávky z obchodních vztahů) rozliší podle vytištěného označení.
 - Přečte výkaz s řádky v náhodném pořadí a název rozdělený na dva řádky. Chybějící součtový řádek už nezahodí sousední hodnoty.
 - Razítko auditorské firmy s jejím IČO už neznamená, že výkaz patří jiné firmě.

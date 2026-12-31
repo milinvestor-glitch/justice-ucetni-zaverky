@@ -24,6 +24,7 @@ def lab_vzz(t):
     if re.search(r'ostatn\w* \w*ovozn\w* (?:\w )?\w*nos', t): return 'III'
     if re.search(r'ostatn\w* \w*ovozn\w* \w*naklad', t): return 'F'
     if re.search(r'ovozn\w* (?:\w )?\w*sledek', t) and 'financ' not in t: return 'P'  # OCR: „v sledek“
+    if re.search(r'provozni vysled\w* ho', t): return 'P'  # katalog 220: zkratka „Provozní výsled. hospod.“
     return None
 
 
@@ -179,7 +180,7 @@ def lab_roz(t):
     # OCR překlepy („aktlva cllkem“, „pas|va“) a „celkem“ na dalším řádku (chyba 14)
     if re.search(r'\ba?k?t\s?[il1|!]?\s?v[ai]\w?\s+c\w{0,2}lk', t) or t == 'aktiva': return 'AKT'
     if re.search(r'\bp?a[s5]\s?[il1|!]?\s?v[ai]\w?\s+c\w{0,2}lk', t) or t == 'pasiva': return 'PAS'
-    if re.search(r'vlastn\w* kapit', t) and 'jin' not in t: return 'VK'
+    if re.search(r'\bv[li]astn\w* kapit|vlastn\w* kapit|^(a )?v[lh]( |(?=kap))kap\b', t) and 'jin' not in t: return 'VK'  # katalog 234: „Vl.kap. (A.I. + …)“
     if re.search(r'ciz\w* zdroj', t): return 'CIZ'
     if re.fullmatch(r'(c )?zavazk\w*( soucet.*)?', t): return 'ZAV'
     return None
@@ -342,7 +343,7 @@ def read_vzz(L, gap, dy, xmin):
         if all(h == 0 for h in hodn):
             return dict(stav='nesedí – výkaz bez čísel', metoda='popisky', bez_cisel=True, nul=len(hodn))
     if not cand or not cand[0]['ok']:  # běžné období = PRVNÍ datový sloupec; nesedí-li, NEBERE se minulé (chyba 10)
-        return dict(stav='nesedí identita', metoda='popisky')
+        return dict(stav='nesedí identita', metoda='popisky', bunky=_bunky(got, cols, cand, smeti, riz, dy, obdobi_sloupce(_pasmo_hlavicky(L, y0, dy), cols[cand[0]['ci']])) if cand else None)
     ci = cand[0]['ci']; xm = cols[ci]; minule = len(cand) == 1 and sloupec_je_minule(L, xm)
     if minule or obdobi_sloupce(_pasmo_hlavicky(L, y0, dy), xm) is not False:
         # katalog 106 (ověření oboru: příklad): běžné období = sloupec vlevo s VÝSLOVNOU nulou v každém řádku, kde má
@@ -378,6 +379,76 @@ def read_vzz(L, gap, dy, xmin):
     if cand[0].get('drobna'): r['drobna_cisla'] = True
     if cand[0].get('oprava'): r['oprava_tisicovky'] = cand[0]['oprava']
     return r
+
+
+def _bunky(got, cols, cand, smeti, riz, dy, hlavicka):
+    """Katalog 221: co neúspěšné čtení vidělo v buňkách běžného a minulého sloupce → {'cur': {klíč: {hodnoty}}, 'pri': …, 'hlavicka': …}.
+    Číslo rozdělené za tisíci („3 665“ a „213“) dá i spojenou hodnotu. Řádek bez čísla má prázdnou množinu."""
+    out = {'hlavicka': hlavicka}
+    for per, cd in zip(('cur', 'pri'), cand):
+        c = cols[cd['ci']]; out[per] = {}
+        for k, ns in got.items():
+            h = {n[1] for n in ns if abs(n[0] - c) <= dy * 0.9}
+            for a, b in zip(ns, ns[1:]):
+                if abs(b[0] - c) <= dy * 0.9 and 0 < b[0] - a[0] <= dy * 1.6 and len(b) > 2 and re.fullmatch(r'\d{3}', b[2].strip()) and a[1]:
+                    h.add(int(f'{a[1]}{b[2].strip()}'))
+            if any(abs(x - c) <= dy * 0.9 for x in (*smeti.get(k, ()), *riz.get(k, ()))) and not h: h = {None}  # nečitelná buňka není nula
+            out[per][k] = h
+    return out
+
+
+def sloz_vzz(cteni):
+    """Katalog 221 (velká pekárna 2021: každé OCR pokazilo jiný řádek): výsledovka složená z buněk více čtení téže strany. Vydá se, jen když
+    provozní VH vychází PŘESNĚ právě jednou kombinací přečtených hodnot; nic se nedopočítává."""
+    import itertools
+    cteni = [b for b in cteni if b]
+    if not cteni or any(b.get('hlavicka') for b in cteni): return None
+
+    def obdobi(per):
+        H = {}
+        for b in cteni:
+            for k, h in b.get(per, {}).items(): H.setdefault(k, set()).update(h)
+        # řádek v jednom čtení prázdný a v jiném s číslem, které patří sousednímu řádku (tam se jeho popisek nepřečetl) → číslo je sousedovo
+        for k, dalsi in zip(ROWNO, list(ROWNO)[1:]):
+            if H.get(k) and H.get(dalsi) and any(b.get(per, {}).get(k) == set() and b[per].get(dalsi) for b in cteni):
+                H[k] -= {x for b in cteni if b.get(per, {}).get(k) == set() for x in b[per].get(dalsi, ())}
+        if not {'P', 'A', 'D'} <= set(H) or not {'I', 'II'} & set(H) or len(H) < 7: return None
+        n = 1
+        for k, h in H.items():
+            if len(h) > 1: h.discard(None)
+            if None in h or not h and k in ('P', 'A', 'D', 'E'): return None  # číslo na řádku stojí, žádné OCR ho nepřečetlo
+            H[k] = h or {0}; n *= len(H[k])
+        if n > 300: return None
+        ks = sorted(H); vyslo = {}
+        for x in itertools.product(*(sorted(H[k]) for k in ks)):
+            v = {**{k: 0 for k in ROWNO}, **dict(zip(ks, x))}
+            if ident_ok(v, 0): vyslo[tuple(v[k] for k in ROWNO if k != 'E1' or 'E' not in H)] = v
+        if len(vyslo) != 1: return None
+        v = next(iter(vyslo.values()))
+        if abs(v['P']) < 100 or max(map(abs, v.values())) < 1000: return None  # malá čísla vyjdou i náhodou
+        return v, [k for k in ks if k != 'E1' or 'E' not in H or len(H['E1']) == 1]
+    c = obdobi('cur')
+    if not c: return None
+    m = obdobi('pri')
+    r = dict(stav='ok', cur=c[0], pri=m[0] if m else None, metoda='popisky (složeno z více čtení OCR)',
+             radky=_bez_nejistych(_bez_nejistych([k for k in c[1] if not m or k in m[1]], c[0]), m[0] if m else {}))
+    if all(b.get('hlavicka') is False for b in cteni): r['obdobi_hlavicka'] = True
+    return r
+
+
+def srovnej_sloupce(L, Ln, gap, dy, xmin):
+    """Katalog 222: druhá strana výkazu naskenovaná s posunem (výkaz přes dva listy, sloupce o 44 bodů vedle) → řádky druhé strany posunuté tak,
+    aby pravé okraje sloupců seděly na první. None, když sloupce nejde jednoznačně přiřadit nebo posun není."""
+    def sl(R):
+        k = [(i, lab_vzz(l['t']) or lab_vzz_plus(l['t'])) for i, l in enumerate(R)]
+        ns = [n[0] for i, q in k if q for n in row_nums(R, i, gap, dy, xmin)]
+        return _sloupce(ns, dy, 2)
+    a, b = sl(L), sl(Ln)
+    if len(a) < 2 or len(b) < 2: return None
+    d = [x - y for x, y in zip(a[-2:], b[-2:])]
+    if abs(d[0] - d[1]) > dy * 0.6 or abs(sum(d) / 2) <= dy * 0.4 or abs(sum(d) / 2) > dy * 6: return None
+    p = sum(d) / 2
+    return [dict(l, w=[(w[0] + p, w[1], w[2] + p, *w[3:]) for w in l['w']], xmin=l.get('xmin', xmin) + p) for l in Ln]
 
 
 def _bez_nejistych(radky, v):
@@ -425,6 +496,9 @@ def read_vzz_vyplnene(L, gap, dy, xmin):
     for i, l in enumerate(L):
         k = lab_vzz(l['t']) or lab_vzz_plus(l['t'])
         ns = [n for n in cisla(l, l.get('gap', gap)) if n[0] > l.get('xmin', xmin)]
+        # katalog 237: „Výsledek hospodaření … ** (ř. 53) - M. | za účetní období“ na dvou řádcích; čísla ve vzorci stojí před číslem řádku
+        if k is None and re.search(r'vysledek hospodareni\b', l['t']) and i + 1 < len(L) and re.match(r'za ucetni obdobi', L[i + 1]['t']): k = 'VH'
+        if k in VZZ_RADKY: ns = next((ns[j:] for j, n in enumerate(ns[:-1]) if n[1] == VZZ_RADKY[k] and (not xs or abs(n[0] - xs[0]) <= dy * 1.5)), ns)
         if k is None or k not in VZZ_RADKY:
             if R and xs and ns and abs(ns[0][0] - xs[0]) <= dy * 1.5: return None
             continue
@@ -447,6 +521,43 @@ def read_vzz_vyplnene(L, gap, dy, xmin):
     if len(R['P']) == 2:
         v2, z2, ok2 = sloupec(1)
         if ok2 and any(v2.values()): r['pri'] = z2; r['navic']['pri'] = {k: x for k, x in v2.items() if k not in ROWNO}
+    return r
+
+
+def read_vzz_bez_cisel(L, gap, dy, xmin):
+    """Katalog 240: tisk z portálu finanční správy u firem s málo řádky – jen vyplněné řádky, bez čísel řádků, nad sloupci čísla „1  2“.
+    Jen skutečný text (ne OCR). Sloupec určuje číslo v hlavičce; provozní identita i P → před zdaněním → po zdanění → za období musí sedět
+    přesně. Jinak None."""
+    hl = next(((i, ns) for i, l in enumerate(L) if not re.search('[a-z]', l['t'])
+               for ns in [[n for n in cisla(l, gap) if n[0] > xmin]] if [n[1] for n in ns] == [1, 2]), None)
+    if hl is None: return None
+    i0, h = hl; R = {}
+    for l in L[i0 + 1:]:
+        k = lab_vzz(l['t']) or lab_vzz_plus(l['t'])
+        ns = [n for n in cisla(l, gap) if n[0] > h[0][0] - dy]
+        if k is None or not ns: continue
+        if _smeti(l, h[0][0] - dy): return None
+        d = {int(n[0] >= h[1][0] - dy): n for n in ns}
+        if k in R or len(d) != len(ns): return None
+        R[k] = d
+    if not {'P', 'PRED', 'PO', 'VH'} <= set(R): return None
+    for j in (0, 1):
+        x = [d[j][0] for d in R.values() if j in d]
+        if x and max(x) - min(x) > dy * 1.5: return None
+    if obdobi_sloupce(_pasmo_hlavicky(L, L[i0 + 1]['y'], dy), h[0][0]): return None
+
+    def sloupec(j):
+        v = {k: d[j][1] if j in d else 0 for k, d in R.items()}; z = {k: v.get(k, 0) for k in ROWNO}
+        ok = (all(j in R[k] for k in ('P', 'PRED', 'PO', 'VH')) and ident_ok(z, 0) and v['P'] + v.get('FIN', 0) == v['PRED']
+              and v['PRED'] - v.get('DAN', 0) == v['PO'] and v['PO'] - v.get('ROZD', 0) == v['VH']
+              and any(v.values()) and (v['P'] or v['VH']))
+        return v, z, ok
+    v, z, ok = sloupec(0)
+    if not ok: return None
+    r = dict(stav='ok', cur=z, pri=None, metoda='popisky (jen vyplněné řádky, bez čísel řádků)', radky=sorted(set(R) & set(ROWNO)),
+             navic={'cur': {k: x for k, x in v.items() if k not in ROWNO}})
+    v2, z2, ok2 = sloupec(1)
+    if ok2: r['pri'] = z2; r['navic']['pri'] = {k: x for k, x in v2.items() if k not in ROWNO}
     return r
 
 

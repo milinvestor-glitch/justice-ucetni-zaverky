@@ -21,6 +21,9 @@ def z_hlavicky(ws):
     if any(not re.search(r'tis', t[max(0, h - 25):h + 3]) for h in hits): return 'kc'
     # katalog 151: hlavička „(v haléřích)“ = částky v Kč s haléři (příklad: 21 805 606,41)
     if re.search(r'\(\s*v\s+haler[iu]c?h?\s*\)', t): return 'kc'
+    # katalog 239 (cukrárna 2022): pod datem jen „(Zaokrouhlené na celé koruny)“ → bez převodu vyšla čísla 1000× větší
+    m = re.search(r'\bzaokrouhlen\w*\s+na\s+(?:cel\w+\s+)?(tis|korun|kc\b)', t)
+    if m: return 'tis' if m[1] == 'tis' else 'kc'
     return None
 
 
