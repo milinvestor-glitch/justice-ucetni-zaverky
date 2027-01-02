@@ -26,7 +26,7 @@ def popisek(t, posl):
     if re.search(r'p\wed zdan', t): return 'PRED'
     if re.search(r'prevod podil\w* (?:na )?v', t): return 'ROZD'
     if re.search(r'hospoda\w* za ucet\w* obdob', t): return 'VH'
-    if posl >= ix('PRED') and re.match(_KR + r'\w{0,2}dan ?(?:z ?)?p\wi', t) and len(t.split()) <= 14:
+    if posl >= ix('PRED') and re.match(_KR + r'(?:\w{0,2}dan ?(?:z ?)?p\wi|da z p\wij)', t) and len(t.split()) <= 14:
         if 'splatn' in t: return 'L1'
         if 'odloz' in t: return 'L2'
         if not re.search(r'domer|naklad|zavaz|sazb', t): return 'DAN'
@@ -133,9 +133,10 @@ def retez(h, neznam, nej, p):
     if not ((dane or not ({'DAN', 'L1', 'L2'} & neznam)) and dal('PO', [('PRED', 1)] + [(k, -1) for k, _ in dane], ('PO', 'DAN')) and
             (dane or not (h.get('L1') or h.get('L2')))):
         ok.pop('PO', None); ok.pop('DAN', None)
-        # řádek 50 nečitelný → daň jako součet 51 + 52 (příklad); daň sama se nevydá
+        # řádek 50 nečitelný → daň jako součet 51 + 52 (příklad); vychází-li přesně, vydá se jako dopočtená (katalog 295)
         if 'DAN' in h and h['DAN'] or not dal('PO', [('PRED', 1), ('L1', -1), ('L2', -1)], ('PO',)): return ok
         ok.pop('DAN', None)
+        if h['PRED'] - h.get('L1', 0) - h.get('L2', 0) == h['PO']: ok['DAN_DOPOCET'] = h['PRED'] - h['PO']
     if 'VH' in nej and abs(h['VH']) == abs(h['PO']) and not h.get('ROZD'): h['VH'] = h['PO']; nej.discard('VH')
     if 'ROZD' not in neznam and 'VH' in h and (h.get('ROZD') or h['VH'] == h['PO']):
         dal('VH', [('PO', 1), ('ROZD', -1)], ('VH', 'ROZD'))

@@ -43,6 +43,8 @@ def _popisek(l):
     for w in l['w']:
         t = w[3].strip(); c = t.strip('|[](){}!:;„“"\' ')
         if not slova:
+            m = re.fullmatch(r'([A-D])([IVX]{1,4}(?:[.,]\d{1,2})*[.,]*)', c)
+            if m and len(ozn) < 6: ozn.append(f'{m[1]}.{m[2]}'); continue  # „AIV.“ = A.IV.
             if re.search(r'[^\W\d_]{3,}', c) and not re.fullmatch(r'[IVXl]+[.,]*', c) and not _OZN.match(c): slova.append(re.sub(r'^(?:[A-Z](?:[.,][\dIVXl]+)*[.,]*)[|\[\]/j(]+', '', c))
             elif _OZN.match(c) and len(ozn) < 6: ozn.append(c)
             continue
@@ -52,6 +54,8 @@ def _popisek(l):
     while s and (s[-1] in _KRATKE or s[-1] == 'soucet'): s = s[:-1]
     if 'soucet' in s and s.index('soucet') > 0: s = s[:s.index('soucet')]
     if re.match(r'v[lh] ?kap( |$)', ' '.join(s)): s = ['vlastnikapital']  # katalog 234: „Vl.kap.(A.I.+A.II.+…)“
+    # katalog 279: OCR zkomolilo jen první slovo („Womens zisk nebo neuhrazená ztráta minulých let“); tohle spojení má v osnově jen A.IV.1
+    if re.search(r'zisk ?nebo ?neuhrazena ?ztrata', ' '.join(s)): s = ['nerozdeleny', 'zisk', 'nebo', 'neuhrazena', 'ztrata', 'minulych', 'let']
     o = re.sub(r'[.,]+', '.', '.'.join(ozn)).strip('.')
     return tuple(x for x in o.split('.') if x), ''.join(s)
 
@@ -91,9 +95,15 @@ def _spoj_zalomene(L, osn):
     („Úpravy hodnot dlouhodobého nehmotného a hmotného | E.1.1. … 370 353 | majetku - trvalé“). Spojí se, jen když okolní řádky nemají označení ani
     číslo, leží stejně daleko a spojený popisek odpovídá řádku osnovy s přesně stejným označením."""
     holy = lambda l: not _popisek(l)[0] and not any(NUMTOK.match(w[3].strip()) for w in l['w'])
+    def bez_smeti(l, x0):  # katalog 269: u okraje pod označením zbytek linky přečtený jako písmeno („PR | majetku - trvalé“)
+        w = l['w']
+        return dict(l, w=w[1:]) if len(w) > 1 and w[0][2] < x0 and len(w[0][3]) <= 2 else l
     out = []; i = 0
     while i < len(L):
         a, m, b = (L[i:i + 3] + [None] * 3)[:3]
+        if b and m['w'] and re.fullmatch(r'[A-F]\d{1,3}\.?', m['w'][0][3].strip()) and all(NUMTOK.match(w[3].strip()) for w in m['w'][1:]):
+            w0 = m['w'][0]; m = dict(m, w=[(*w0[:3], '.'.join(w0[3].strip(' .')) + '.', *w0[4:])] + list(m['w'][1:]))  # „E11“ = E.1.1.
+            a, b = bez_smeti(a, w0[2] + m['dy']), bez_smeti(b, w0[2] + m['dy'])
         if b and a['s'] == m['s'] == b['s'] and holy(a) and (holy(b) or '=' in [w[3].strip() for w in a['w']] and not _popisek(b)[1]) and abs((m['y'] - a['y']) - (b['y'] - m['y'])) <= 0.3 * m['dy']:
             W = m['w']; n = next((k for k, w in enumerate(W) if not (_OZN.match(w[3].strip()) and re.search(r'[A-Z.]', w[3]))), len(W))
             k = next((k for k in range(n, len(W)) if NUMTOK.match(W[k][3].strip())), len(W))
@@ -104,7 +114,48 @@ def _spoj_zalomene(L, osn):
     return out
 
 
+def _poradi_osnovy(L, osn):
+    """Katalog 258 (tisk z daňového portálu, příklad: D.2.1 stojí před D.2, D.1 před D): řádky výkazu jsou zpřeházené, ale mají přesné označení
+    i popisek → před zarovnáním se seřadí podle osnovy. Vrací pořadí indexů, None = tiskopis drží pořadí (nic se nemění)."""
+    ceka = {}
+    for i, l in enumerate(L):
+        oz, tx = _popisek(l)
+        if not oz or len(tx) < 4: continue
+        q = [(max(_podob(tx, z) for z in osn[j][3]), j) for j in range(len(osn)) if osn[j][2] == oz]
+        q = [j for b, j in q if b >= 0.9 and b == max(q)[0]]  # „Časové rozlišení pasiv“ × „aktiv“: jen nejlepší shoda
+        if not q: q = [j for j in range(len(osn)) if max(_podob(tx, z) for z in osn[j][3]) >= 0.95]  # jiné číslování tiskopisu (A.IV.2 = Jiný VH minulých let)
+        if len(q) == 1: ceka[i] = q[0]
+    v = list(ceka.values())
+    # jen řádky přeházené uvnitř strany; zaměněné pořadí listů ve skenu (příklad: pasiva, druhá půlka aktiv, druhá půlka pasiv) není tenhle tisk
+    if len(v) < 8 or len(set(v)) < len(v) or sum(ceka[a] >= ceka[b] for a, b in zip(ceka, list(ceka)[1:]) if L[a].get('s') == L[b].get('s')) < 3: return None  # jeden až dva řádky mimo pořadí = špatně přečtený popisek
+    kl = []; k = -1
+    for i in range(len(L)): k = ceka.get(i, k); kl.append((k, i))
+    return [i for _, i in sorted(kl)]
+
+
 def _zarovnej(L, osn, cislo=None):
+    """Zarovnání v pořadí tiskopisu; zpřeházený tiskopis se nejdřív seřadí."""
+    por = _poradi_osnovy(L, osn)
+    if por is None: return _zarovnej_poradi(L, osn, cislo)
+    Z = _zarovnej_poradi([L[i] for i in por], osn, cislo); na_strane = {osn[j][:2] for _, j, _, _ in Z}
+    nad = lambda t, n: next((tot for tot, sl in STROM[t] if n in sl), None)
+
+    def dvojnik(i, j):
+        # katalog 278: na zpřeházeném tisku poloha nerozliší dva řádky se stejným popiskem (Pohledávky z obchodních vztahů C.II.1.1 × C.II.2.1),
+        # bez přesného označení rozhodne jen nadřazený řádek, když je na straně právě jeden z nich (C.II.2 ano, C.II.1 ne), jinak se neví;
+        # součet a jeho vlastní podřádek (A.I × A.I.1) řeší zarovnání. Vrací (řádek osnovy, jednoznačné)
+        t, n, kod, pop = osn[j]
+        if _popisek(L[i])[0] == kod or cislo and cislo(L[i], t, n): return j, True
+        dv = [k for k, x in enumerate(osn) if x[0] == t and x[1] != n and x[3][0] == pop[0] and x[1] not in dict(STROM[t]).get(n, ()) and n not in dict(STROM[t]).get(x[1], ())]
+        if not dv: return j, True
+        m = [k for k in [j] + dv if (t, nad(t, osn[k][1])) in na_strane]
+        return (m[0], True) if len(m) == 1 and (m[0] == j or osn[m[0]][:2] not in na_strane) else (j, False)
+    out = []
+    for i, j, s, jed in Z: k, ok = dvojnik(por[i], j); out.append((por[i], k, s, jed and ok))
+    return sorted(out)
+
+
+def _zarovnej_poradi(L, osn, cislo=None):
     """[(index řádku strany, index řádku osnovy, podobnost, jednoznačné)] – nejlepší přiřazení, které drží pořadí tiskopisu."""
     P = [_popisek(l) for l in L]
     S = []
@@ -117,6 +168,12 @@ def _zarovnej(L, osn, cislo=None):
                 b = s - 0.55 + _ozn_body(oz, kod)
                 if cislo and cislo(L[i], tag, n): b += 0.25
                 if b > 0.05: r[j] = (b, s)
+            # katalog 275 (označení posunutá o řádek: „B.II. Dlouhodobý finanční majetek“): popisek přesně podle osnovy váží víc než označení
+            # řádku, kterému se text podobá jen zhruba – součet posunuté řádky nepozná, čísla v něm jsou správná. Řádek zůstává možný (firma si F.5
+            # pojmenovala „Ostatní provozní náklady“ jako F., příklad), jen bez bodů za označení; i ty mu zůstanou, když řádek s přesným
+            # popiskem je na straně ještě jednou (F. i F.5 „Ostatní provozní náklady“)
+            presne = {j for j, x in r.items() if x[1] == 1} if len(tx) >= 12 else set()
+            if presne and sum(1 for o, t in P if t == tx) < 2: r = {j: x if x[1] >= 0.85 else (min(x[0], x[1] - 0.55), x[1]) for j, x in r.items()}
         S.append(r)
     N = len(osn); D = [[0.0] * (N + 1)]; Z = []
     for i in range(len(L)):
@@ -242,6 +299,27 @@ def _cislo_radku(L, prir, osn):
     return shoda if vyb else None
 
 
+def _upravy_hodnot(L, prir):
+    """Katalog 281: E.1, E.1.1 a E.1.2 mají stejný začátek popisku a liší se až koncem na dalším řádku („majetku“ / „majetku – trvalé“ / „majetku –
+    dočasné“). Když konec rozliší všechny takové řádky na straně, rozhodne on (označení bývá z OCR „EL“, „ELL“). Jinak {}."""
+    Z = 'upravyhodnotdlouhodobehonehmotnehoahmotneho'; ix = []; out = {}
+    for i, l in enumerate(L):
+        tx = _popisek(l)[1]
+        if len(tx) >= 30 and _podob(tx[:len(Z)], Z) >= 0.85: ix.append(i)
+    for i in ix:
+        t = ''
+        for j in range(i, len(L)):
+            if j > i and (j in ix or j in prir or L[j]['s'] != L[i]['s'] or L[j]['y'] - L[i]['y'] > 2.5 * L[i]['dy']): break
+            t += LET(' '.join(w[3] for w in L[j]['w'])).replace(' ', '')
+        tr, do = 'trval' in t, 'docas' in t
+        if tr and do: return {}
+        r = ('UB', 16 if tr else 17 if do else 15)
+        if r in out.values() or r[1] == 15 and 'majetku' not in t and i != ix[0]: return {}  # první v pořadí bez konce popisku = E.1.
+        out[i] = r
+    if not {('UB', 16), ('UB', 17)} & set(out.values()): return {}
+    return {i: (r, 1.0, True) for i, r in out.items()}
+
+
 def precti(vyk, strany, zname):
     """vyk 'ROZ' | 'VZZ'; strany = [(slova, (tol, gap, dy))] v pořadí; zname = {'cur': {klíč balíčku: hodnota}, 'pri': …} ověřené hlavní
     hodnoty v jednotkách výkazu. Vrací čtení bez ověření {'cur': {(část, řádek): (hodnota | None, stav)}, 'pri': …, 'neurcene': počty, 'sloupce'}; ověřuje spoj()."""
@@ -262,14 +340,37 @@ def precti(vyk, strany, zname):
         if 'nerozdelenyzisk' in t and t.endswith('nebo'):
             prir.pop(i - 1, None)
             if not any(x[0] == ('UD', 19) for x in prir.values()): prir[i] = (('UD', 19), *prir[i][1:])
+    # katalog 269: E.1.1 a E.1.2 se liší jen posledním slovem („… majetku – trvalé / dočasné“), které stojí na dalším řádku; na přeházeném tisku
+    # může být bez něj i samotné E.1. Rozhodne slovo nebo vytištěné označení, jinak se neví
+    uh = _upravy_hodnot(L, prir) if vyk == 'VZZ' else {}
+    if uh: prir = {i: x for i, x in prir.items() if x[0] not in (('UB', 15), ('UB', 16), ('UB', 17)) and i not in uh}; prir.update(uh)
+    for i in [i for i, x in prir.items() if x[0] in (('UB', 16), ('UB', 17)) and not uh]:
+        t = LET(' '.join(w[3] for l in L[i:i + 3] if l['s'] == L[i]['s'] and l['y'] - L[i]['y'] <= 2.5 * l['dy'] for w in l['w']))
+        r, sim, jed = prir[i]; je = {16: 'trval' in t, 17: 'docas' in t}
+        if je[r[1]] and not je[33 - r[1]]: prir[i] = (r, sim, True)
+        elif je[33 - r[1]] and not je[r[1]]:
+            prir.pop(i)
+            if not any(q[0] == ('UB', 33 - r[1]) for q in prir.values()): prir[i] = (('UB', 33 - r[1]), sim, True)
+        elif not any(je.values()) and not (c and c(L[i], *r)) and _popisek(L[i])[0][-2:] != ('1', str(r[1] - 15)): prir[i] = (r, sim, False)
     # katalog 218 (příklady: tisk z portálu má řádky v náhodném pořadí, C.I.3, C.IV., C.II.2.1. …): řádek, který zarovnání podle
     # pořadí vynechalo, se přiřadí, jen když přesně sedí celé vytištěné označení i popisek (bez označení: popisek, který osnova má jen jednou)
     dalsi = {}; pocet = Counter(q for x in osn for q in set(x[3])); popisky = [_popisek(l) for l in L]
+    def a_nedokonceny(i):
+        """Popisek na řádku i pokračuje „… a nedokončený dlouhodobý (ne)hmotný majetek“ (na témže nebo dalším řádku) → je to součet B.I.5 / B.II.5."""
+        t = LET(' '.join(w[3] for w in L[i + 1]['w'])) if i + 1 < len(L) and L[i + 1]['s'] == L[i]['s'] else ''
+        w = [w[3].strip() for w in L[i]['w']]; z = next((k for k, x in enumerate(w) if not NUMTOK.match(x)), 0)
+        k = next((k for k in range(z, len(w)) if NUMTOK.match(w[k])), len(w))  # jen popisek před čísly: za ním může stát nula přečtená jako „o“ (příklad)
+        t0 = LET(' '.join(w[z:k])).rstrip()  # spojka může zůstat na konci prvního řádku (příklad)
+        return bool(re.search(r'\ba nedokon', t0 + ' ' + t if t0.endswith(' a') else t))
     for i, (r, sim, jed) in list(prir.items()):
         oz, tx = popisky[i]
         if sim < 1 and r[0] != 'UB' and r[1] == 1 and pocet[tx] == 1: prir.pop(i)  # „Aktiva celkem“ až za dalšími řádky se podobá i „Pasiva celkem“
         elif sim == 1 and len(oz) >= 2 and '.'.join(oz) == OZNACENI[r]: prir[i] = (r, sim, True)
         elif sim < 1 and oz and '.'.join(oz) != OZNACENI[r] and any(x[2] == oz and tx in x[3] for x in osn): prir.pop(i)  # katalog 232: přesně sedí na jiný řádek
+        # katalog 276 (přeházené řádky, označení „AIV.“): „Výsledek hospodaření minulých let“ = A.IV, ne A.IV.3 „Jiný výsledek hospodaření minulých let“
+        # (jen když přesný řádek nemá na straně jiný řádek také s přesným popiskem; jinak jde o řádek, který firma pojmenovala jinak než tiskopis)
+        elif sim < 1 and len(tx) >= 12 and pocet[tx] == 1 and '.'.join(oz) != OZNACENI[r] and not any(tx in x[3] and x[:2] in {y[0] for y in prir.values() if y[1] == 1} for x in osn) \
+                and not (r in (('UA', 11), ('UA', 24)) and a_nedokonceny(i)): prir.pop(i)  # první půlka dvouřádkového popisku B.II.5 zní přesně jako B.II.5.1 (příklad)
     obs = {x[0] for x in prir.values()}
     for i, l in enumerate(L):
         if i in prir: continue
@@ -280,25 +381,26 @@ def precti(vyk, strany, zname):
         if len(i) == 1: prir[i[0]] = (r, 1.0, True)
     # katalog 216 (příklad: přeházené řádky, „C.II.2.1. Pohledávky z obchodních vztahů“ před „C.II.2.“): dva řádky osnovy se stejným popiskem
     # rozliší celé vytištěné označení, ne pořadí na straně
-    obs = {x[0] for x in prir.values()}
+    obs = {x[0]: i for i, x in prir.items()}; zprehazene = _poradi_osnovy(L, osn) is not None
     for i, (r, sim, jed) in list(prir.items()):
         oz = _popisek(L[i])[0]; pop = POPIS[r]
         if len(oz) < 3 or '.'.join(oz) == OZNACENI[r]: continue
         dv = [x[:2] for x in osn if x[0] == r[0] and x[2] == oz and POPIS[x[:2]] == pop]
-        if dv: prir[i] = (dv[0], sim, jed) if dv[0] not in obs else (r, sim, False); obs = {x[0] for x in prir.values()}
+        # oba řádky na tiskopisu jsou a drží pořadí: označení jednoho z nich je jen špatně přečtené („C.II.4.“ → „CI 4.“, příklad)
+        if dv and dv[0] in obs and jed and sim == 1 and not zprehazene and (obs[dv[0]] < i) == (dv[0][1] < r[1]) and prir[obs[dv[0]]][1] == 1: continue
+        if dv: prir[i] = (dv[0], sim, jed) if dv[0] not in obs else (r, sim, False); obs = {x[0]: i for i, x in prir.items()}
     # katalog 217 (příklad: „Poskytnuté zálohy na dl. nehmotný majetek | a nedokončený dl. nehmotný majetek“ = B.I.5, ne B.I.5.1): první půlka
     # dvouřádkového popisku součtu zní jako jeho první podřádek; bez označení a bez nadřazeného řádku na straně je to součet, nebo se neví
     for i, (r, sim, jed) in list(prir.items()):
         if r not in (('UA', 12), ('UA', 25)) or _popisek(L[i])[0][-2:] == ('5', '1') or (c and c(L[i], *r)): continue
         n = ('UA', r[1] - 1)
         if n in obs: continue
-        t = LET(' '.join(w[3] for w in L[i + 1]['w'])) if i + 1 < len(L) and L[i + 1]['s'] == L[i]['s'] else ''
-        prir[i] = (n, sim, jed) if re.search(r'\ba nedokon', t) else (r, sim, False)
+        prir[i] = (n, sim, jed) if a_nedokonceny(i) else (r, sim, False)
     zn = {per: {RADEK[k]: v for k, v in (zname.get(per) or {}).items() if RADEK.get(k) and isinstance(v, int)} for per in ('cur', 'pri', 'cur neověřené', 'pri neověřené')}
     for i, l in enumerate(L): l['n'] = [n for n in cisla(l, l['gap']) if n[0] > l['xm']]
     # řádek jen s čísly (OCR / dvouřádkový popisek): patří k nejbližšímu přiřazenému řádku bez čísel, jen když je jediný
     # a jen když stojí blíž než půl řádku (příklad: číslo řádku s nečitelným popiskem „C. Závazky“ se přilepilo k rezervám)
-    neurc = []; volne = set()
+    neurc = []; volne = {}  # řádek → čísla připojená z vedlejšího řádku (jen u nich je poloha nejistá, katalog 249)
     odst = {s: sorted(b - a for a, b in zip(y, y[1:]) if b > a) for s, y in ((s, [L[i]['y'] for i in sorted(prir) if L[i]['s'] == s]) for s in {l['s'] for l in L})}
     roztec = {s: d[len(d) // 2] for s, d in odst.items() if d}
     for i, l in enumerate(L):
@@ -312,7 +414,7 @@ def precti(vyk, strany, zname):
         if len(bl) == 2:  # číslo o kousek výš / níž než popisek: jasně bližší řádek (příklad, textová vrstva z OCR)
             bl.sort(key=lambda j: abs(L[j]['y'] - l['y']))
             if abs(L[bl[0]]['y'] - l['y']) <= 0.45 * abs(L[bl[1]]['y'] - l['y']): bl = bl[:1]
-        if len(bl) == 1 and (len(l['t'].replace(' ', '')) <= 3 or bl[0] == i - 1): L[bl[0]]['n'] = sorted(L[bl[0]]['n'] + l['n']); L[bl[0]]['w2'] = l['w']; volne.add(bl[0])
+        if len(bl) == 1 and (len(l['t'].replace(' ', '')) <= 3 or bl[0] == i - 1): L[bl[0]]['n'] = sorted(L[bl[0]]['n'] + l['n']); L[bl[0]]['w2'] = l['w']; volne.setdefault(bl[0], []).extend(l['n'])
         else: neurc.append(i)
     # katalog 209 (příklad: „Poskytnuté zálohy na DHM a nedokončený | B.II.5. DHM 7 701“; 7 firem z 60): číslo bez určeného popisku mezi dvěma
     # určenými řádky, mezi nimiž v osnově řádek chybí → kandidát 'mezera'; vydá se, jen když s ním nadřazený součet vyjde přesně (_over)
@@ -370,7 +472,7 @@ def precti(vyk, strany, zname):
                              [(L[i]['y'], n[0]) for i in ix for n in L[i]['n'] if hl and zn[per].get(prir[i][0]) and n[1] == zn[per][prir[i][0]] and abs(n[0] - x) <= dy * 0.9], x, dy)
                 for i in ix:
                     r, sim, jed = prir[i]; l = L[i]; x = xy(l['y'])
-                    v = next((n[1] for n in l['n'] if abs(n[0] - x) <= dy * 0.9), None)
+                    c = next((n for n in l['n'] if abs(n[0] - x) <= dy * 0.9), None); v = c and c[1]
                     if v is None:
                         ww = dict(l, w=l['w'] + l.get('w2', []))
                         vad = any(abs(e - x) <= dy * 0.9 for e in _smeti(ww, l['xm'])) or any(abs(e - x) <= dy * 0.9 for e in _uriznute(ww, l['gap']))
@@ -379,7 +481,7 @@ def precti(vyk, strany, zname):
                         lev = [n[1] for n in l['n'] if n[0] < x - dy * 0.9 and n[1] and abs(n[1]) != r[1] and not (cr and n[0] <= cr[1])] if cast == 'UA' and per == 'cur' else []
                         if lev and not (len(lev) >= 2 and abs(lev[-2]) == abs(lev[-1])): vad = True
                         st = 'nečitelná buňka' if vad else 'prazdne'
-                    else: st = 'nejednoznačný řádek' if not jed else 'ctene' if sim >= 0.8 and i not in volne else 'nejistý popisek řádku'
+                    else: st = 'nejednoznačný řádek' if not jed else 'ctene' if sim >= 0.8 and c not in volne.get(i, ()) else 'nejistý popisek řádku'
                     if r not in H or H[r][1] == 'prazdne': H[r] = (v, st)
                 for i, r in mezera.items():
                     if L[i]['s'] != s or r[0] != cast or r in H: continue
@@ -387,6 +489,12 @@ def precti(vyk, strany, zname):
                     if v: H[r] = (v, 'mezera')
                 out['neurcene'][per] += sum(1 for i in neurc if L[i]['s'] == s and ix[0] < i < ix[-1]
                                             and any(abs(n[0] - x) <= dy * 0.9 and n[1] for n in L[i]['n']))
+    # katalog 260 (příklad: „Čistý obrat“ zůstal sám na další straně, sloupec tam nemá podle čeho určit): číslo se vezme, jen když se
+    # přesně rovná součtu výnosů přečtených na předchozí straně
+    for i in (i for i, (r, _, _) in prir.items() if r == ('UB', 56)):
+        for per, k in (('cur', 0), ('pri', 1)):
+            v = out[per].get(('UB', 56)); x = sum((zn[per].get(('UB', n)) or (out[per].get(('UB', n)) or (0,))[0] or 0) for n in (1, 2, 20, 31, 35, 39, 46))
+            if (v is None or v[0] is None) and x and len(L[i]['n']) == 2 and L[i]['n'][k][1] == x: out[per]['UB', 56] = (x, 'ctene')
     return out
 
 
@@ -399,6 +507,18 @@ def strany_vykazu(vyk, r, pages, PP):
             and (i in s or vyk == 'VZZ' or len({lab_vzz(l['t']) for l in radky(pages[i], PP[i][0])} - {None}) < 3)]
 
 
+def _bez_prejmenovanych(vyk, H0, H):
+    """Katalog 256 (zkrácená výsledovka 2019: další OCR četlo „F. provozní náklady 5“ bez slova „Ostatní“ → F.5 Jiné provozní náklady): podřádek,
+    který první čtení nemá, zatímco nadřazený řádek se stejným číslem nemá naopak toto čtení, je tentýž řádek s jinak přečteným popiskem."""
+    ven = set()
+    for t in (('UA', 'UD') if vyk == 'ROZ' else ('UB',)):
+        for tot, sl in STROM[t]:
+            h = H0.get((t, tot))
+            if not h or not h[0] or H.get((t, tot), (None, ''))[1] not in ('', 'prazdne'): continue
+            ven |= {(t, k) for k in sl if (t, k) not in H0 and H.get((t, k), (None,))[0] == h[0]}
+    return {r: x for r, x in H.items() if r not in ven}
+
+
 def spoj(vyk, cteni, zname, ocr=False):
     """Jedno období: cteni = [H z prvního zdroje, H z dalších OCR]; zname = {klíč balíčku: ověřená hodnota}.
     Vrací {(část, řádek): (hodnota | None, stav)}; hodnota s jiným stavem než VYDAT je jen čtení (nevydá se, čeká na potvrzení z t+1).
@@ -406,6 +526,7 @@ def spoj(vyk, cteni, zname, ocr=False):
     zn = {RADEK[k]: v for k, v in zname.items() if k in RADEK and isinstance(v, int)}
     cteni = [H for H in cteni if H]
     if not cteni: return {}
+    cteni = [cteni[0]] + [_bez_prejmenovanych(vyk, cteni[0], H) for H in cteni[1:]]
     O = [_over(vyk, H, zn) for H in cteni]; out = dict(O[0]); dobre = ('hlavní', 'soucet')
     for H, o in zip(cteni[1:], O[1:]):
         M = {r: H[r] if r in H and out.get(r, (None, ''))[1] not in dobre and H[r][0] is not None and not (H[r][1] == 'mezera' and r in cteni[0]) else cteni[0].get(r) or H[r] for r in set(H) | set(cteni[0])}
@@ -425,6 +546,12 @@ def spoj(vyk, cteni, zname, ocr=False):
     # vyplněný podřádek pod prázdným nadřazeným řádkem si odporuje, dvě čtení nestačí
     for r, (v, st) in list(out.items()):
         if st == 'dvojí čtení' and v and any(r[1] in sl and out.get((r[0], tot), (None, ''))[1] == 'prazdne' for tot, sl in STROM[r[0]]): out[r] = (v, 'nadřazený řádek je prázdný')
+    # katalog 262: čistý obrat je od roku 2024 jen z tržeb (I + II), dřív součet všech výnosů I–VII; číslo přečtené v řádku 56 platí, když sedí na jedno z toho
+    ob = out.get(('UB', 56))
+    if vyk == 'VZZ' and ob and ob[0] and ob[1] not in dobre + ('dvě čtení se liší',):
+        h = lambda n: zn.get(('UB', n), (out.get(('UB', n)) or (0,))[0] or 0)
+        trz = h(1) + h(2); vse = trz + sum(h(n) for n in (20, 31, 35, 39, 46))
+        if abs(ob[0]) >= 10 and (abs(ob[0] - trz) <= 1 or abs(ob[0] - vse) <= 2): out['UB', 56] = (ob[0], 'soucet')
     if ocr: out = {r: (v, 'z OCR nejde ověřit součtem ani druhým čtením' if st == 'neovereno' else st) for r, (v, st) in out.items()}
     return out
 
@@ -446,6 +573,19 @@ def _over(vyk, H, zn):
         if T in H or T in zn or T in mez or any(c in nejiste or c in dvoj for c in C): continue
         x = sum(z * val.get((t, k), 0) for k, z in sl.items())
         if x and not any((t, tot) in [(u, k) for k in s2] and any((u, k) in mez or (u, k) in dop for k in s2) for u, _, s2 in rov): dop[T] = x
+    # katalog 280 (osobní náklady 6 212 = mzdy 4 738 + 1 450 + 24, řádek D.2 mezi nimi OCR přečetlo jako „5“): číslo součtu, které nesedí nahoru ani
+    # dolů, zatímco jeho podřádky dají ověřený nadřazený součet přesně, je zkomolené; sousedé a podřádky platí, řádek sám se ohlásí
+    zkom = set()
+    for t, tot, sl in rov:
+        T = (t, tot); C = [(t, k) for k in sl]
+        if T not in H or T in zn or T in dvoj or any(c in nejiste or c in dvoj or c in mez for c in C) or sum(1 for c in C if val.get(c)) < 2: continue
+        x = sum(z * val.get((t, k), 0) for k, z in sl.items())
+        if abs(x) < 10 or T not in nejiste and val.get(T) is not None and abs(val[T] - x) <= TOLERANCE: continue
+        for u, g, s2 in rov:
+            G = (u, g); B = [(u, k) for k in s2 if k != tot]
+            if u != t or tot not in s2 or not zn.get(G) or any(b in nejiste or b in dvoj or b in mez or b not in H and b not in zn for b in B) or not any(val.get(b) for b in B): continue
+            if zn[G] - sum(s2[k] * val.get((u, k), 0) for k in s2 if k != tot) == s2[tot] * x: dop[T] = x; zkom.add(T)
+    for T in zkom: val.pop(T, None); nejiste.discard(T); H.pop(T)
     mez.update(dop); dopocet = {}
     zmena = True
     while zmena:
@@ -491,5 +631,5 @@ def _over(vyk, H, zn):
         elif st != 'ctene': out[r] = (v, st)
         elif r in spor: out[r] = (v, 'součet s podřádky nesedí')
         else: out[r] = (v, 'neovereno')
-    out.update({r: (None, f'popisek řádku se nenašel, podle součtů by tu mělo být {v}') for r, v in dopocet.items()})
+    out.update({r: (None, f"{'číslo je nečitelné' if r in zkom else 'popisek řádku se nenašel'}, podle součtů by tu mělo být {v}") for r, v in dopocet.items()})
     return out

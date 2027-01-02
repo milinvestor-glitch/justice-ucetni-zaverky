@@ -43,7 +43,7 @@ class PdfChyba(Exception):
 
 # katalog 120: žádný externí program nesmí zastavit běh – zaseknuté PDF = „časový limit“
 LIMIT_PDF = int(os.environ.get('JU_LIMIT_PDF', 120))    # pdfinfo, pdftotext (s)
-LIMIT_RENDER = int(os.environ.get('JU_LIMIT_RENDER', 120))  # pdftoppm jedné strany (s)
+LIMIT_RENDER = int(os.environ.get('JU_LIMIT_RENDER', 300))  # pdftoppm jedné strany (s); katalog 274: na vytíženém počítači 120 s nestačilo
 
 
 def _run(args, limit, co):

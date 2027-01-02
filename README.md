@@ -78,11 +78,30 @@ Výstupem jsou `souhrn.csv` (hlavní ukazatele), `radky.csv` (všechny řádky s
 
 ## Přesnost
 
-Parser se měřil dvakrát: 27. 12. 2026 na náhodných firmách ze všech oborů a 29.–31. 12. 2026 na pekárnách. V obou případech na firmách, které předtím neviděl.
+Parser se měřil třikrát: 27. 12. 2026 na náhodných firmách ze všech oborů, 29.–31. 12. 2026 na pekárnách a 2. 1. 2027 na firmách z oboru elektro, voda a topení. Vždy na firmách, které předtím neviděl.
+
+**Předchozí zveřejněná verze (31. 12. 2026) měla vážnou chybu.** Když výsledovka uvádí vedle názvu řádku čísla účtů, třeba „Tržby za prodej zboží (účty 604)“, mohla vydat číslo účtu jako částku, tedy tržby 604, a ostatní roky posunout. Je to opravené. **Pokud máš výstupy z dřívější verze, spusť je znovu,** nebo v nich aspoň hledej tržby 601, 602 a 604.
+
+### Test na oboru elektro, voda a topení (2. 1. 2027)
+
+Nejnovější měření, kód čtení je stejný jako v této složce. Náhodně bylo vylosováno 100 firem (CZ-NACE 2025 43.21 a 43.22), hodnotilo se 42 z nich, které podaly tutéž závěrku jako PDF i XML. Parser dostal jen PDF, správné hodnoty jsou z XML. Pravidla vznikla před stažením a podle těchto firem se nic neopravovalo.
+
+Firmy s XML mívají PDF s textem. Skeny jsou proto umělé: stránky se převedly na obrázek, mírně pootočily a zhoršily.
+
+| | nenulových hodnot běžného roku | nevydáno | špatně nebo navíc |
+|---|---|---|---|
+| PDF s textem, předchozí verze | 2 355 | 14 (0,6 %) | 0 |
+| **PDF s textem, tato verze** | **2 355** | **6 (0,3 %)** | **0** |
+| umělé skeny, předchozí verze | 1 687 | 113 (6,7 %) | 18 |
+| **umělé skeny, tato verze** | **1 687** | **30 (1,8 %)** | **2** |
+
+- Chyby se počítají ze sloupců běžného i minulého roku, nevydané hodnoty jen z běžného.
+- Obě chyby této verze jsou z jednoho výkazu: časové rozlišení aktiv se vydalo správně a ještě jednou na prázdném řádku, s nízkou jistotou.
+- Skutečné skeny bývají horší než umělé, s razítky a rukou psanými čísly. Firma se 100 a více zaměstnanci je mezi 42 hodnocenými jen jedna.
 
 ### Test na dalších 137 pekárnách (31. 12. 2026)
 
-Nejnovější měření. Firmy, které podaly aspoň jednu závěrku za roky 2019–2025, u každé jeden náhodně vybraný rok. Podle těchto firem se před měřením nic neopravovalo.
+Firmy, které podaly aspoň jednu závěrku za roky 2019–2025, u každé jeden náhodně vybraný rok. Podle těchto firem se před měřením nic neopravovalo.
 
 | | nenulových hodnot | špatně přečteno | nevydáno |
 |---|---|---|---|
@@ -92,14 +111,14 @@ Nejnovější měření. Firmy, které podaly aspoň jednu závěrku za roky 201
 
 - Dvě hodnoty se od opisu liší o 1 tisíc Kč kvůli zaokrouhlení přesné poloviny. Jedna neshoda byla překlep v opisu, součty ve výkazu potvrdily číslo parseru a opis se opravil.
 - Opis z PDF dělal jazykový model a člověk ho nekontroloval.
-- Měřila se verze těsně před touto. Po měření přibylo pět oprav, zčásti podle týchž firem. S nimi je nevydáno 132 hodnot (4,0 %) a špatná žádná, to už ale není nezávislý výsledek.
+- Měřila se verze těsně před zveřejněnou 31. 12. 2026. Po měření přibylo pět oprav, zčásti podle týchž firem. S nimi je nevydáno 132 hodnot (4,0 %) a špatná žádná, to už ale není nezávislý výsledek.
 
-**Předchozí zveřejněná verze (30. 12. 2026) měla dvě vážné chyby.** Našly se na jiných 54 pekárnách, které podaly jen PDF, u dvou z nich:
+**Verze zveřejněná 30. 12. 2026 měla dvě vážné chyby.** Našly se na jiných 54 pekárnách, které podaly jen PDF, u dvou z nich:
 
 - Výkaz „v celých korunách“ (i „zaokrouhleno na celé koruny“) vydala jako tisíce, tedy čísla tisíckrát větší.
 - Na druhé straně jedné rozvahy vzala sloupec minulého roku.
 
-Obě jsou opravené. **Pokud máš výstupy z dřívější verze, spusť je znovu,** hlavně u malých firem, které podávají jen PDF.
+Obě jsou opravené od 31. 12. 2026. Výstupy ze starší verze spusť znovu, hlavně u malých firem, které podávají jen PDF.
 
 ### Test na pekárnách (30. 12. 2026)
 
@@ -131,6 +150,9 @@ Zbytek oddílu Přesnost platí pro verzi parseru `9439dcb`. Kód v této složc
 
 ### Změny od tohoto měření
 
+- Pozná sloupec s čísly účtů a nevydá ho za částky.
+- Když na skenu chybí sloupec minulého roku nebo nesedí součty, zkusí další program na čtení skenů a výsledek přijme, jen když souhlasí hlavní čísla.
+- Nečitelnou daň dopočítá, když ostatní čísla kolem sedí přesně, a označí ji jako dopočtenou.
 - Pozná výkaz v celých korunách a převede ho na tisíce.
 - Sloupec běžného a minulého roku na dalších stranách rozvahy ověří podle strany, kde je jistý.
 - Přečte malé výsledovky s několika vyplněnými řádky bez čísel řádků.

@@ -76,7 +76,10 @@ def cisla(l, gap):
                 if j > i and not re.fullmatch(r'\d[\d.,]*\]?', ws[j]): break
                 if ws[j].endswith(']'):
                     ws[i] = '(' + ws[i][1:]; ws[j] = ws[j][:-1] + ')'; break
-    for w, t0 in zip(l['w'], ws):
+    # katalog 253: linka tabulky, která leží uvnitř rámečku čísla („67 597|“, okraj o 27 bodů vedle sloupce) → číslo končí před linkou
+    W = [(w[0], w[1], n[0], w[3]) if n is not None and n[3].strip() in ('|', '||') and w[0] < n[0] < w[2] <= n[2] and n[0] >= w[2] - gap and re.fullmatch(r'\(?-?\d[\d.,]*\)?', w[3].strip()) else w
+         for w, n in zip(l['w'], [*l['w'][1:], None])]
+    for w, t0 in zip(W, ws):
         frac = 0; des = False
         t = t0.replace('−', '-').replace('–', '-').lstrip('+')
         # katalog 119: svislá čára MEZI číslicemi („12|345“, IČO v rámečcích „0|5|7|9“) = hranice buněk, ne číslice 1 →
@@ -87,7 +90,12 @@ def cisla(l, gap):
         if len(t) > 1: t = t.strip('|[]!')  # OCR přilepí linku tabulky („950|“, „[001]“, příklad)
         if OCR_ZAMENA.fullmatch(t) and re.search(r'\d', t):  # OCR: „l4“, „t4“, „1O3“ → 14, 14, 103 (identita pak rozhoduje)
             t = t.translate(_ZAMENA)
+        if re.fullmatch(r'[(-]?[1-9]\d{0,2}:\d{3}\)?', t): t = t.replace(':', '.')  # katalog 252: OCR čte mezeru tisíců jako dvojtečku („35:117“)
         if t == '-':
+            # katalog 253: „-|“ = čárka před linkou patří do buňky vlevo, ne k číslu za linkou (39 054 čtené jako −39 054)
+            if re.fullmatch(r'[-–−]\|', t0):
+                if cur: out.append(cur); cur = None
+                minus = None; continue
             if cur: out.append(cur); cur = None
             minus = w[2] + (6 * gap if '|' in t0 else 0); continue  # katalog 207: „|- 41“ = linka a mínus u levého okraje buňky
         if re.search(r'\d[.,]\d{1,2}\)?$', t) and not re.fullmatch(r'\d{1,3}\.\d{3}', t):

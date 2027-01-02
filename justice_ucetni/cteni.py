@@ -13,8 +13,9 @@ from .sablony import TOLERANCE, VZZ_RADKY
 
 
 def lab_vzz(t):
-    if re.search(r'trzb\w* z(?:a\w?)? \w*rode\w* zbo', t) and not re.search(r'vyrob|sluz|naklad|prodan', t): return 'II'
-    if 'trzb' in t and re.search(r'sluz|vyrob|obk', t) and not re.search(r'dlouhodob|materi', t): return 'I'
+    # katalog 254: OCR „Trby“, „Tr2by“ (číslice v popisku zmizí → „tr by“) – bez řádku II nesedí součet celé výsledovky
+    if re.search(r'(?:trzb|\btr ?b)\w* z(?:a\w?)? \w*rode\w* zbo', t) and not re.search(r'vyrob|sluz|naklad|prodan', t): return 'II'
+    if re.search(r'trzb|\btr ?by z', t) and re.search(r'sluz|vyrob|obk', t) and not re.search(r'dlouhodob|materi', t): return 'I'
     if 'konov' in t and 'spot' in t or re.search(r'\bv\w* konov', t): return 'A'
     if re.search(r'zmen\w* stav', t) and 'zas' in t: return 'B'
     if 'aktivac' in t: return 'C'
@@ -256,13 +257,14 @@ def row_nums(L, i, gap, dy, xmin):
     return sorted(ns)
 
 
-def _smeti(l, xmin):
-    """Pravé okraje nečíselných tokenů s písmeny/číslicemi v datové části řádku (OCR smetí místo čísla)."""
+def _smeti(l, xmin, nula_s_linkou=False):
+    """Pravé okraje nečíselných tokenů s písmeny/číslicemi v datové části řádku (OCR smetí místo čísla).
+    nula_s_linkou (katalog 255): „ol“ = nula a svislá linka tabulky; jen pro součet výsledovky – v rozpadu by zmizel důvod číst dalším OCR (příklad)."""
     out = []
     for w in l['w']:
         if w[0] <= xmin: continue
         t = w[3].strip().strip('|[]!:;.,()—–-_"\'*')
-        if not t or not re.search(r'\w', t) or t in ('o', 'O'): continue
+        if not t or not re.search(r'\w', t) or t in ('o', 'O') or nula_s_linkou and t in ('ol', 'Ol', 'oI', 'OI'): continue
         if OCR_ZAMENA.fullmatch(t) and re.search(r'\d', t): continue
         if NUMTOK.match(t) or re.fullmatch(r'[\d .,]+', t): continue
         out.append(w[2])
@@ -290,18 +292,27 @@ def _sloupce(ends, dy, minn):
 
 
 def read_vzz(L, gap, dy, xmin):
-    got = {}; plus = {}; y0 = None; smeti = {}; riz = {}
+    got = {}; plus = {}; y0 = None; smeti = {}; riz = {}; crad = []
     for i, l in enumerate(L):
         k = lab_vzz(l['t'])
         if k and y0 is None: y0 = l['y']
         if k and not got.get(k):
             got[k] = row_nums(L, i, gap, dy, xmin)
-            smeti[k] = _smeti(L[i], L[i].get('xmin', xmin)); riz[k] = _uriznute(L[i], L[i].get('gap', gap))
+            crad += [w[2] for w in l['w'] if re.fullmatch(r'0?%02d' % ROWNO[k], w[3].strip('|[]() '))] if k in ROWNO else []
+            smeti[k] = _smeti(L[i], L[i].get('xmin', xmin), True); riz[k] = _uriznute(L[i], L[i].get('gap', gap))
         elif not k:
             kp = lab_vzz_plus(l['t'])
+            # katalog 258 (příklad, zpřeházený tisk z daňového portálu): D.2.1 stojí před D.2 → D2 = až další řádek téhož popisku
+            d21 = lambda m: m['w'] and re.match(r'D\.? ?2\.1', m['w'][0][3])
+            if kp == 'D2' and d21(l) and any(lab_vzz_plus(m['t']) == 'D2' and not d21(m) for m in L[i + 1:i + 6]): continue
             if kp and kp not in plus: plus[kp] = row_nums(L, i, gap, dy, xmin)
     # bez řádku tržeb jen s ≥ 5 popisky včetně A (sken bez prázdných řádků I/II, příklad); identita pak rozhoduje
     if len(got) < 4 or 'P' not in got or not ({'I', 'II'} & set(got) or (len(got) >= 5 and 'A' in got)): return None
+    # katalog 257 (příklad: „účty 604“ v popisku → sloupec 604/604/0 prošel jako běžné období a rok 2023 se vydal za 2022): co končí
+    # nejdál u pravého okraje sloupce čísel řádků (≥ 3 pod sebou), nejsou data; i slité „604 002“
+    xc = next((x for x in crad if sum(1 for z in crad if abs(z - x) <= dy) >= 3), None)
+    if xc is not None and sum(1 for ns in got.values() if any(n[0] > xc + dy for n in ns)) >= 3:
+        got = {k: [n for n in ns if n[0] > xc + dy / 2] for k, ns in got.items()}
     cols = _sloupce([n[0] for v in got.values() for n in v], dy, 2)
 
     def take(c):
@@ -313,6 +324,8 @@ def read_vzz(L, gap, dy, xmin):
         v = take(c)
         # sloupec čísel řádků (chyba 5): jen PŘED prvním datovým sloupcem, jinak by se tiše posunulo období
         if not cand and sum(1 for k in ROWNO if v.get(k) and v[k] == ROWNO[k]) >= 2: continue
+        nn = [x for x in v.values() if x]  # katalog 257: čísla účtů z popisků (účty 601, 602 / 604), i když čísla řádků nejdou přečíst
+        if not cand and len(cols) > ci + 1 and len(nn) >= 2 and all(501 <= x <= 699 for x in nn) and (v.get('II') == 604 or v.get('I') in (601, 602)): continue
         seq = [v[k] for k in sorted(got, key=lambda k: ROWNO[k])]
         if not cand and len(seq) >= 4 and all(0 < x <= 99 for x in seq) and all(a < b for a, b in zip(seq, seq[1:])): continue
         nz = sum(1 for k in ('I', 'II', 'A', 'D', 'P') if v[k])
@@ -713,6 +726,20 @@ def _read_roz(L, gap, dy, xmin, _znovu=True, pokr=(), bez_cisel=False):
         elif not k and 'AKT' in rows:
             _pridej_plus(plus, l['t'], L, i, gap, dy, xmin, 'PAS' in rows)
     if 'PAS' not in rows: return None
+    # katalog 270 (tisk z daňového portálu, řádky na přeskáčku): vlastní kapitál nebo cizí zdroje stojí na téže straně NAD pasivy celkem. Vezmou se, jen
+    # když s nimi vlastní kapitál + cizí zdroje = pasiva celkem přesně v každém sloupci
+    if not (rows.get('VK') and rows.get('CIZ')) and rows['PAS']:
+        n0 = {}; od = 0
+        for i, l in enumerate(L):
+            if lab_roz(l['t']) == 'AKT': od = i + 1
+            if l['y'] == y_pas: break
+        for i, l in enumerate(L[od:], od):
+            if l['y'] == y_pas: break
+            k = lab_roz(l['t'])
+            if k in ('VK', 'CIZ', 'ZAV') and not rows.get(k) and not n0.get(k) and y_pas - l['y'] < 5e4: n0[k] = row_nums(L, i, gap, dy, xmin)
+        h = {**rows, **n0}; u = lambda k, x: next((n[1] for n in h.get(k) or [] if abs(n[0] - x) <= dy * 1.5), None)
+        d = [n for n in rows['PAS'] if len(rows['PAS']) <= 2 or abs(n[1]) > 99]
+        if n0 and d and all(u('VK', n[0]) is not None and u('CIZ', n[0]) is not None and u('VK', n[0]) + u('CIZ', n[0]) == n[1] for n in d): rows.update(n0)
     for Lp, pas in pokr: cti_pokracovani(rozdel_vedle_sebe(Lp), rows, plus, gap, dy, xmin, pas)
     if bez_cisel:
         z = _bez_cisel_radku(rows, plus, dy)
@@ -724,6 +751,8 @@ def _read_roz(L, gap, dy, xmin, _znovu=True, pokr=(), bez_cisel=False):
     # katalog 160 (příklad: „Cizí zdroje 23 | 0 | 0“): číslo řádku před samými nulami není hodnota
     kod_ = lambda ns: 1 if len(ns) >= 2 and ns[0][1] in KODY_ROZ and all(n[1] == 0 for n in ns[1:]) else 0
     if len(hl) >= 3 and 'AKT' in rows and all(n[1] == 0 for k in hl for n in rows[k][kod_(rows[k]):]):
+        # katalog 263 (příklad: bilance 0 = 0, ale kapitál 102 a ztráta minulých let −102): výkaz není prázdný
+        if sum(1 for ns in plus.values() if any(n[1] for n in ns[kod_(ns):])) >= 2: return dict(stav='nesedí aktiva = pasiva', metoda='popisky')
         return dict(stav='nesedí – výkaz bez čísel', metoda='popisky', bez_cisel=True,
                     nul=sum(1 for k in hl for n in rows[k] if n[1] == 0))
     rozd = [k for k in ('AKT', 'PAS', 'VK', 'CIZ') if _rozdelene_tisice(rows.get(k, []))]
@@ -791,6 +820,9 @@ def _read_roz(L, gap, dy, xmin, _znovu=True, pokr=(), bez_cisel=False):
         if plus and rows['AKT']:  # plná šíře: aktiva ve sloupcích netto řádku AKTIVA CELKEM, pasiva ve sloupcích PASIVA CELKEM
             ax = [n[0] for n in rows['AKT']]
             axc = ax[-2] if ip is not None and len(ax) >= 2 else ax[-1]
+            # katalog 292: minulé období pasiv se nepřečetlo (ip None), aktiva ale mají i sloupec minulého období → poslední sloupec není běžný
+            if ip is None and len(ax) >= 2 and (av[-2] == cur['AKT'] != av[-1] or out.get('bkn_ok')
+                                                or len(av) >= 4 and abs(av[-4]) - abs(av[-3]) == cur['AKT'] != av[-1]): axc = ax[-2]; out['minule_chybi'] = True
             axp = ax[-1] if ip is not None else None
             if obr and axp is not None: axc, axp = axp, axc
             akt_k = {k for k, _ in ROZ_PLUS_A} | {'POHL_CAS'}

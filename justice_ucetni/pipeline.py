@@ -14,6 +14,7 @@ from .identita import platne_ico
 from .sablony import VZZ_RADKY, VZZ_POPIS, ROZ_A, ROZ_P, ROZ_POPIS, STROM_ROZ, STROM_VZZ, VZZ_U_RADKY
 from .validace import identity_xml, validuj_vzz, validuj_roz, navaznost, strom
 from .rozpad import OBRAT
+from .dokument import _ztracena_cislice
 from .cteni import skoro_nuly
 from .strom_xml import STROM as STROM_XML, ZAPORNE_POVOLENO_UA, ZAPORNE_PRAH
 from .sablony import TOLERANCE
@@ -185,12 +186,30 @@ def kontroly_xml(x, obd):
     return nizke, pop
 
 
+def _vykaz_xml_v_kc(x):
+    """Katalog 247 (XML 2025: uz_rad „T“, rozvaha v tisících, celá výsledovka v Kč – VH 250 259 proti P.22 = 250): 'VZZ' / 'ROZ' = výkaz, jehož
+    čísla jsou tisíckrát větší než druhý výkaz téhož souboru, nebo ''. Rozhoduje jen VH: v žádném období nesmí souhlasit přímo a aspoň v jednom
+    musí po vydělení tisícem vyjít přesně (menší číslo aspoň 10, jinak je shoda náhodná)."""
+    hlasy = set()
+    for obd in ('cur', 'pri'):
+        a, b = x['UD'][obd].get(22), x['UB'][obd].get(55, x['UE'][obd].get(33))
+        if not a or not b: continue
+        if abs(a - b) <= TOLERANCE: return ''
+        for v, m, d in (('VZZ', a, b), ('ROZ', b, a)):
+            if abs(m) >= 10 and abs(d - 1000 * m) <= 1000: hlasy.add(v)
+    return hlasy.pop() if len(hlasy) == 1 else ''
+
+
 def _kandidati_xml(ico, pod, cesta, koren, popisek=None):
     x = xml_fs.nacti(cesta)
     if not x or not x['rok']: return []
     jedn = JEDNOTKY_UZ_RAD.get(x.get('uz_rad', ''))
     if jedn is None: return []  # neznámá jednotka → stav s důvodem (zpracuj_firmu)
     out = []
+    v_kc = _vykaz_xml_v_kc(x) if jedn == 'tis' else ''
+    if v_kc:
+        for tag in ('UB', 'UE') if v_kc == 'VZZ' else ('UA', 'UD'):
+            for obd in ('cur', 'pri'): x[tag][obd] = {n: round(v / 1000) for n, v in x[tag][obd].items()}
     od, duv = _datum(x.get('obdobi_od')), _datum(x.get('d_uv'))
     # katalog 109 (ověření oboru, příčina A): sloupec minulého období = období končící den před začátkem běžného (zdobd_od).
     # Když nekončí v roce t−1 (příklad: zdobd_od 1. 9. 2025 → minulé = I–VIII/2025, ne rok 2024), minulé se nevydá.
@@ -224,6 +243,9 @@ def _kandidati_xml(ico, pod, cesta, koren, popisek=None):
                 hod[k] = (v, f'{_TAG_PREF[tag]}.{n}')
                 jk[k] = 'nizka' if (tag, n) in nizke else jist
             pozn = [] if jedn == 'tis' else [f'jednotky XML uz_rad="{x["uz_rad"]}" ({jedn}) → převedeno na tis. Kč']
+            if vyk == v_kc:
+                jk = {k: 'nizka' if j == 'nizka' else 'stredni' for k, j in jk.items()}
+                pozn.append('jednotky XML: výkaz je v Kč, i když soubor uvádí tisíce (VH je přesně tisíckrát větší než ve druhém výkazu) → tis. Kč')
             if kopie:
                 jk = {k: 'nizka' for k in jk}
                 pozn.append('minulé = běžné (možná kopie běžného sloupce) – nepoužije se jako oprava vlastního výkazu roku')
@@ -332,6 +354,10 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                     hod[k] = (v, f'{"VZZ" if vyk == "VZZ" else ("A" if k in ROZ_A else "P")}.{radek}')
             if vyk == 'VZZ':
                 ok, popis = validuj_vzz({k: hod[k][0] for k in hod})
+                if ok and res.get('zdroj') != 'text' and _maly_rozdil({k: hod[k][0] for k in hod}):  # katalog 265
+                    ok, popis = False, 'součet malých čísel z OCR nevychází přesně'
+                if not ok and res.get('zdroj') == 'text' and _jen_financni(per, (res.get('navic') or {}).get('cur' if druh == 'PDF-bezne' else 'pri') or {}):
+                    ok, popis = True, 'provozní část nulová, finanční VH → VH za období vychází přesně'  # katalog 259
                 if not ok: continue
                 # katalog 170 (příklad: aktivace 29 417 = osobní náklady): OCR nenašlo číslo řádku 9, jeho hodnota spadla do řádku 8.
                 # Provozní VH to nepozná (B, C i D se odečítají) → hodnota B / C bez nalezeného následujícího řádku nemá jistý řádek
@@ -352,6 +378,8 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                             and not (set((res.get('odvozene' if druh == 'PDF-bezne' else 'odvozene_pri') or {})) & {'VK', 'CIZ'}):
                         oks = True; popis = CASOVE
                 if not okc: continue
+                if not oks and _ztracene_tisice({k: x[0] for k, x in hod.items()}):  # katalog 250
+                    info['duvody'].setdefault(vyk, 'nepřečteno – u aktiv i pasiv celkem chybí číslice tisíců (vlastní kapitál + závazky vycházejí o celé tisíce víc)'); continue
                 kontroly = [popis]
                 jist = {k: ('stredni' if k in ('AKT', 'PAS') or oks else 'nizka') for k in hod}
                 if res.get('metoda') == 'čísla řádků': jist = {k: 'stredni' for k in hod}  # VK/CZ vydány jen se součtem
@@ -378,6 +406,9 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                 if ocr_zdroj and not oks and not res.get('shoda_metod') and not res.get('bkn_ok'):
                     info['duvody'].setdefault(vyk, 'nepřečteno – rozvaha z OCR bez potvrzení (aktiva = pasiva samo nestačí)')
                     continue
+                # katalog 267: dvojí čtení je totéž OCR; přečtený vlastní kapitál + cizí zdroje, které pasiva nedávají, usvědčí i shodnou dvojici
+                if ocr_zdroj and not oks and not res.get('bkn_ok') and all(k in per for k in ('PAS', 'VK', 'CIZ')):
+                    info['duvody'].setdefault(vyk, 'nepřečteno – z OCR aktiva = pasiva, ale vlastní kapitál + cizí zdroje nevycházejí'); continue
                 if res.get('shoda_metod'):
                     kontroly.append('dvojí čtení: popisky = čísla řádků')
                     jist = {k: ('stredni' if j == 'nizka' else j) for k, j in jist.items()}
@@ -393,6 +424,8 @@ def _kandidati_pdf(ico, pod, cesta, koren, ocr, popisek=None, r=None, s_xml=Fals
                     jiste = set(hod)
                 else:
                     jiste = {'AKT', 'PAS'} | ({k for k in ('VK', 'CIZ', 'ZAV') if k in hod} if oks else set())
+                # katalog 294: řádek 50 je nečitelný a VH po zdanění ověřily řádky 51 + 52 (zaver_vzz.retez) → daň ve stromu není nula, jen se nevydá
+                if vyk == 'VZZ': _dan_do_stromu(vse, (res.get('zaver_ok') or {}).get('cur' if druh == 'PDF-bezne' else 'pri') or {})
                 ok_k = strom(vse, set(nv) | set(hod), STROM_VZZ if vyk == 'VZZ' else STROM_ROZ, jiste)
                 for k in sorted(set(nv) & ok_k):
                     radek = VZZ_RADKY.get(k) if vyk == 'VZZ' else (ROZ_A.get(k) or ROZ_P.get(k))
@@ -459,6 +492,18 @@ DUVOD_NEPRECTENO = {'nečitelná buňka': 'číslo v buňce je nečitelné', 'so
                     'nejednoznačný řádek': 'řádek nelze jednoznačně určit', 'nejistý popisek řádku': 'popisek nebo poloha čísla nejisté a součet je nepotvrdil'}
 
 
+def _ztracene_tisice(h):
+    """Katalog 250 (textová vrstva ze skeneru, 8 408 čtené jako 408 u aktiv i pasiv): vlastní kapitál i závazky jsou kladné a jejich součet je
+    větší než pasiva přesně o násobek tisíce → součtům chybí první číslice; shoda aktiv s pasivy tu nic nedokazuje."""
+    vk, z, p = h.get('VK'), h.get('CIZ', h.get('ZAV')), h.get('PAS')
+    return bool(vk and z and p and vk > 0 and z > 0 and 0 < p < 1000 and vk + z > p and (vk + z - p) % 1000 == 0)
+
+
+def _dan_do_stromu(vse, zaver):
+    """Katalog 294: závěr výsledovky ověřil VH po zdanění přes daň splatnou a odloženou, součtový řádek 50 je nečitelný → pro strom je daň rozdíl."""
+    if 'DAN' not in vse and {'PRED', 'PO'} <= set(zaver) & set(vse): vse['DAN'] = vse['PRED'] - vse['PO']
+
+
 def _z_ocr(res): return res.get('zdroj') in ('ocr', 'text+ocr') or bool(res.get('text_ze_skenu'))  # katalog 201
 
 
@@ -488,10 +533,21 @@ def _podrobne_radky(vyk, res, per, hod, f):
                 nepr[k] = (f'A.{ROZ_A[k]}' if k in ROZ_A else f'P.{ROZ_P[k]}', 'součet nejde přesně ověřit', round(v / f) if f != 1 else v)
     # shodné čtení ze dvou OCR, ale součet přesně vychází bez něj (příklad: úroky 45 v řádku 44, čtené i v prázdném řádku 45)
     R = {_rad(x[1]): x[0] for x in (*hod.values(), *podr.values())}
+    N_ = {_rad(x[0]): x[2] for x in nepr.values()}
     for k, (v, radek, j, _) in list(podr.items()):
         p, n = _rad(radek)
+        # katalog 283: na řádek zbývá ze součtu přesně totéž číslo s opačným znaménkem (A.IV −382, A.IV.1 „382“) → OCR ztratilo minus
+        if abs(v) >= 10 and j == 'nizka' and ocr_ and any(n in sl and R.get((p, s)) and R[p, s] - sum(z * R.get((p, m), 0) for m, z in sl.items() if m != n) == -v * sl[n]
+                                                         and not any(m != n and (p, m) in N_ for m in sl) for s, sl in STROM_XML[_PREF_XML[p]]):
+            podr[k] = (-v, radek, 'nizka', 'OCR ztratilo minus, znaménko podle součtu'); R[p, n] = -v; continue
         if abs(v) > TOLERANCE and j == 'nizka' and any(n in sl and R.get((p, s)) and R[p, s] == sum(z * R.get((p, m), 0) for m, z in sl.items() if m != n) for s, sl in STROM_XML[_PREF_XML[p]]):
             nepr[k] = (radek, 'součet s podřádky vychází bez tohoto čísla', v); del podr[k]
+        # katalog 272: součtem neověřené číslo je zbytkem čísla, které na řádek podle součtu zbývá (2 místo 22) → OCR ztratilo číslici
+        elif v and j == 'nizka' and ocr_ and any(n in sl and R.get((p, s)) and _ztracena_cislice(v, (R[p, s] - sum(z * R.get((p, m), 0) for m, z in sl.items() if m != n)) * sl[n]) for s, sl in STROM_XML[_PREF_XML[p]]):
+            nepr[k] = (radek, 'podle součtu číslu chybí číslice', v); del podr[k]
+        # katalog 277: celý součet stojí v sousedním (nevydaném) řádku, neověřené číslo vedle něj je tedy špatně přečtená nula (E.1 = E.1.1 = 135, E.1.2 „9“)
+        elif v and j == 'nizka' and ocr_ and any(n in sl and R.get((p, s)) and any(m != n and m in sl and N_.get((p, m)) == R[p, s] * sl[m] for m in sl) for s, sl in STROM_XML[_PREF_XML[p]]):
+            nepr[k] = (radek, 'součet stojí celý v sousedním řádku', v); del podr[k]
     prazdne = {(_TAG_PREF[r[0]], r[1]) for r, (v, st) in H.items() if st in ('prazdne', 'hlavní') and not v}
     return podr, nepr, min(x['neurcene'][per] for x in cteni), prazdne
 
@@ -1160,6 +1216,13 @@ def _presny_soucet(c):
     return bool(a) and sum(a) == h['AKT'] == sum(p) and not dop & {'AKT', 'PAS'} and ('VK' in h or 'CIZ' in h or sum(1 for x in p if x) >= 2)
 
 
+def _presna_vzz(h):
+    """Provozní VH i řetěz k VH za účetní období vycházejí bez jakéhokoli rozdílu."""
+    g = lambda k: h.get(k) or 0
+    return all(k in h for k in ('P', 'FIN', 'PRED', 'VH')) and g('P') == g('I') + g('II') - g('A') - g('B') - g('C') - g('D') - g('E') + g('III') - g('F') \
+        and g('PRED') == g('P') + g('FIN') and g('VH') == g('PRED') - g('DAN') - g('ROZD')
+
+
 def _potvrzeno_jinak(c, skup, vybrane, key):
     """Katalog 166: důvod, proč skok > 50× není chyba čtení (začínající firma: příklad aktiva 10, 2020 1 878), nebo ''.
     1. druhý sloupec téhož výkazu souhlasí s jiným dokumentem → jednotky i sloupce jsou přečtené správně,
@@ -1179,10 +1242,20 @@ def _potvrzeno_jinak(c, skup, vybrane, key):
         # druhý sloupec téže rozvahy je takto potvrzený → jednotky i sloupce sedí i tady (příklad: založení, aktiva 10)
         if h.get('AKT') and h['AKT'] == h.get('PAS') and any(d['soubor'] == c['soubor'] and _presny_soucet(d) for r in (rok - 1, rok + 1) for d in skup.get((r, vyk, ent), [])):
             return 'druhý sloupec téže rozvahy dává přesně tentýž součet aktiv i pasiv'
+        # katalog 271 (útlum firmy: aktiva 239, minulý rok 71 849 v téže rozvaze): jiný dokument k porovnání není, jednotky jsou v obou sloupcích tytéž a
+        # vlastní kapitál + cizí zdroje dávají pasiva přesně v obou obdobích, pokaždé ze dvou nenulových čísel
+        pr = lambda g: bool(g.get('PAS') and g.get('AKT') == g['PAS'] and g.get('VK') and g.get('CIZ')) and g['VK'] + g['CIZ'] == g['PAS']
+        jine = [d for (r_, v_, e_), ds in skup.items() if v_ == vyk and r_ != rok for d in ds if d['soubor'] != c['soubor'] and _klic_soucet(d)]
+        if not jine and pr(h) and any(d['soubor'] == c['soubor'] and pr(hod(d)) for r in (rok - 1, rok + 1) for d in skup.get((r, vyk, ent), [])):
+            return 'obě období téže rozvahy vycházejí přesně, jiný dokument k porovnání není'
     if vyk == 'VZZ':
         o = vybrane.get((rok, 'ROZ', ent)); vh = h.get('VH')
         r = o and _radky_vykazu(o).get('P.22')
         if r and vh and abs(vh) > 10 and r[1] == vh: return f'VH {vh} souhlasí s rozvahou'
+        # katalog 264 (příklad: tržby 970, minulý rok 5 v témže výkazu): jiný dokument k porovnání není, jednotky jsou v obou sloupcích tytéž
+        # a celá výsledovka od tržeb po VH za období vychází přesně → začínající firma, ne chyba čtení
+        jine = [d for (r_, v_, e_), ds in skup.items() if v_ == vyk and r_ != rok for d in ds if d['soubor'] != c['soubor'] and _klic_soucet(d)]
+        if not jine and sum(1 for k in ('I', 'II', 'A', 'D', 'E', 'III', 'F') if h.get(k)) >= 3 and _presna_vzz(h): return 'celá výsledovka vychází přesně, minulé období je z téhož výkazu'
     return ''
 
 
@@ -1317,6 +1390,30 @@ def _rozhodni_halere(K, docs):
             for v in {c['vykaz'] for c in cs} if d['soubor'] == s else ():
                 d.setdefault('duvody', {})[v] = 'nepřečteno – jednotky výkazu nejasné (hlavička uvádí tis. Kč, čísla jsou vytištěná s haléři a jiný dokument je nerozhodne)'
     return K
+
+
+def _kapital_v_kc(K):
+    """Katalog 248 (příklad: hlavička „v celých tisících Kč“, čísla v Kč): dokument je v Kč, když jeho základní kapitál je přesně
+    tisíckrát větší než v jiném dokumentu téže firmy (200 000 × 200) a aktiva jsou proti dokumentům s tím menším kapitálem > 50× větší. Žádné XML
+    nesmí mít ten větší kapitál. Výsledovka téhož souboru se převede, jen když její VH řádově odpovídá VH v rozvaze (P.22)."""
+    zk = lambda c: (c['hodnoty'].get('ZK') or (c.get('podrobne') or {}).get('ZK') or (c.get('podrobne') or {}).get('UD4') or (0,))[0]
+    roz = [c for c in K if c['vykaz'] == 'ROZ' and c['entita'] == 'jednotlivá' and zk(c)]
+    v_xml = {zk(c) for c in roz if c['zdroj'] == 'XML'}; prevod = {}
+    for c in roz:
+        z = zk(c)
+        if not c['druh'].startswith('PDF') or c.get('_jednotky_puvodni', 1) != 1 or c['jednotky'] != 'tis' or z % 1000 or z < 1000 or z in v_xml: continue
+        ref = sorted(_klic_soucet(d) for d in roz if zk(d) * 1000 == z and d['soubor'] != c['soubor'] and _klic_soucet(d))
+        if ref and _klic_soucet(c) > 50 * ref[len(ref) // 2]: prevod.setdefault(c['soubor'], []).append(c)
+    vh = lambda c, r: (_radky_vykazu(c).get(r) or (0, 0))[1]
+    for s, cs in prevod.items():
+        # všechny sloupce rozvahy souboru, ne jen ten, u kterého se našla dvojice
+        cs = [c for c in roz if c['soubor'] == s]
+        vz = [c for c in K if c['soubor'] == s and c['vykaz'] == 'VZZ' and c['entita'] == 'jednotlivá']
+        if any(vh(c, 'P.22') and vh(o, 'VZZ.55') and 0.5 <= vh(o, 'VZZ.55') / vh(c, 'P.22') <= 2 for c in cs for o in vz if o['rok'] == c['rok']): cs = cs + vz
+        for c in cs:
+            _na_tisice(c)
+            c['poznamky'].append('jednotky: hodnoty v Kč, základní kapitál je přesně tisíckrát větší než v jiném dokumentu firmy (hlavička uvádí tis.) → tis. Kč')
+            c['jistota'] = {k: 'nizka' for k in c['jistota']}
 
 
 def _oprav_jednotky(K):
@@ -1477,7 +1574,7 @@ def zpracuj_firmu(ico, podani, ocr=None, koren='', vsechna=()):
     _vh_z_rozvahy(K)
     K0 = K; K = _rozhodni_halere(K, docs); minule0 = list(K0)
     bez_jednotek = {(c['rok'], c['vykaz']): c['soubor'] for c in K0 if c['entita'] == 'jednotlivá' and c['druh'].endswith('minule') and not any(c is x for x in K)}
-    _oprav_jednotky(K)
+    _kapital_v_kc(K); _oprav_jednotky(K)
     for c in K: _dopocti(c); _kontrola_aktiv(c)
     chybny_rok, nejisty_rok = _chybny_rok(K, docs)
     # výběr jednoho kandidáta na (rok, výkaz, entita)
@@ -1487,7 +1584,8 @@ def zpracuj_firmu(ico, podani, ocr=None, koren='', vsechna=()):
     for key, cs in skup.items():
         # XML téhož druhu: novější podání první (N4: opravná / nová verze listiny za týž rok); jinak podle souboru
         # katalog 182 (příklad): rozvaha potvrzená jen s časovým rozlišením až za běžně potvrzenou, dřív rozhodl název souboru
-        cs.sort(key=lambda c: (PORADI[c['druh']], abs(c.get('rok_opraven', 0)), c['kontroly'][:1] == [CASOVE], -_datum_ord(c.get('datum')) if c['zdroj'] == 'XML' else 0, c['soubor']))
+        # katalog 261 (příklad): stručný přehled v příloze bez vlastního kapitálu až za tiskopisem rozvahy, který ho má (úplná rozvaha s jediným nepřečteným řádkem stručný přehled není, příklad)
+        cs.sort(key=lambda c: (PORADI[c['druh']], abs(c.get('rok_opraven', 0)), c['kontroly'][:1] == [CASOVE], c['vykaz'] == 'ROZ' and c['zdroj'] != 'XML' and 'VK' not in c['hodnoty'] and len(_radky_vykazu(c)) < 20, -_datum_ord(c.get('datum')) if c['zdroj'] == 'XML' else 0, c['soubor']))
         best = cs[0]
         nahr = None
         if _nevyplneny(best, K):  # katalog 178: samé nuly vedle vyplněného minulého období nejsou přečtený výkaz
@@ -1785,6 +1883,21 @@ def _typ_listiny(popis):
     zbytek = re.sub(r'\bvzz\b|\bvzaz\b|\bvz\b|vykaz\w*|zisk\w*|ztrat\w*|vysledovk\w*|rozvah\w*|\br\b|prilo\w*|\bpr\b|\bp\b|'
                     r'\bk\b|\buz\b|\ba\b|\bvc\b|\bvcetne\b|[\W\d_]+', ' ', t).strip()
     return typy if typy and not zbytek else None
+
+
+def _maly_rozdil(h):
+    """Katalog 265 (příklad: OCR 3 místo 5, tržby 5): tolerance ±2 je na zaokrouhlení tisíců, ne na výsledovku, kde je 2 velká část
+    největšího čísla – tam je rozdíl chyba čtení. True = součet nevychází přesně a rozdíl je víc než 10 % největšího řádku."""
+    from .cteni import ident_ok
+    full = {k: h.get(k, 0) for k in ('I', 'II', 'A', 'B', 'C', 'D', 'E', 'E1', 'III', 'F', 'P')}; m = max(abs(x) for x in full.values())
+    return m < 20 and not ident_ok(full, int(0.1 * m))
+
+
+def _jen_financni(per, nv):
+    """Katalog 259 (příklad: firma bez provozu, jen bankovní poplatky 3): provozní řádky mají výslovné nuly a závěr výsledovky
+    finanční VH → před zdaněním → po zdanění → za období vychází přesně a není nulový."""
+    if any(per.values()) or not {'I', 'A', 'P'} <= set(per) or not all(isinstance(nv.get(k), int) for k in ('FIN', 'PRED', 'PO', 'VH')): return False
+    return bool(nv['VH']) and nv['PRED'] == nv['FIN'] and nv['PO'] == nv['PRED'] - (nv.get('DAN') or 0) and nv['VH'] == nv['PO'] - (nv.get('ROZD') or 0)
 
 
 def _proc_neni_nulova(r):

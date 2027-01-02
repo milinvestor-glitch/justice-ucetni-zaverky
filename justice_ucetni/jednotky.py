@@ -19,6 +19,8 @@ def z_hlavicky(ws):
     if re.search(r'v\s+(?:celych\s+)?tis', t) or re.search(r'tis\w*\s+kc', t): return 'tis'
     hits = [m.start() for m in re.finditer(r'\bv\s+(?:celych\s+|jednotkach\s+)?k[cč]\b', t)]
     if any(not re.search(r'tis', t[max(0, h - 25):h + 3]) for h in hits): return 'kc'
+    # katalog 246 (výsledovka 2018–2020): „(v korunách)“ slovem → čísla v Kč by se vydala jako tisíce
+    if re.search(r'\(\s*v\s+(?:celych\s+)?korunach\s*\)', t) or re.search(r'\bv\s+celych\s+korunach\b', t): return 'kc'
     # katalog 151: hlavička „(v haléřích)“ = částky v Kč s haléři (příklad: 21 805 606,41)
     if re.search(r'\(\s*v\s+haler[iu]c?h?\s*\)', t): return 'kc'
     # katalog 239 (cukrárna 2022): pod datem jen „(Zaokrouhlené na celé koruny)“ → bez převodu vyšla čísla 1000× větší
